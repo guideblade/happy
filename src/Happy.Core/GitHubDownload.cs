@@ -1,0 +1,125 @@
+using System.Net.Http;
+
+namespace Happy.Core;
+
+// Shared by the public list downloader and the fixed GitHub release manager.
+internal static class GitHubDownload
+{
+    internal const int MaxBytes = 16 * 1024 * 1024;
+
+    internal static async Task<byte[]> Get(
+        Uri target,
+        CancellationToken token,
+        bool redirects = true
+    )
+    {
+        try
+        {
+            return await Read(target, token, redirects).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or HttpRequestException { StatusCode: null })
+        {
+            await Task.Delay(400, token).ConfigureAwait(false);
+            return await Read(target, token, redirects).ConfigureAwait(false);
+        }
+    }
+
+    static readonly HttpClient client = new(
+        new HttpClientHandler
+        {
+            UseCookies = false,
+            AllowAutoRedirect = false,
+            UseDefaultCredentials = false,
+        }
+    )
+    {
+        Timeout = TimeSpan.FromSeconds(28),
+    };
+
+    internal static async Task<Uri> Redirect(Uri target, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, target);
+        request.Headers.UserAgent.ParseAdd("Happy");
+        using var response = await client
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
+            .ConfigureAwait(false);
+        if ((int)response.StatusCode != 302 || response.Headers.Location is not Uri location)
+            throw new InvalidDataException();
+        return new Uri(target, location);
+    }
+
+    static async Task<byte[]> Read(Uri target, CancellationToken token, bool redirects)
+    {
+        using var buffer = new MemoryStream();
+        await CopyTo(target, buffer, MaxBytes, token, redirects).ConfigureAwait(false);
+        return buffer.ToArray();
+    }
+
+    internal static async Task CopyTo(
+        Uri target,
+        Stream output,
+        long limit,
+        CancellationToken token,
+        bool redirects = true,
+        IProgress<int>? progress = null
+    )
+    {
+        string tooLarge =
+            limit == MaxBytes
+                ? "Download is larger than 16 MB."
+                : "Download exceeds the published file size.";
+        for (int n = 0; n < 6; n++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, target);
+            request.Headers.UserAgent.ParseAdd("Happy");
+            using var response = await client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
+                .ConfigureAwait(false);
+            if (
+                (int)response.StatusCode is 301 or 302 or 303 or 307 or 308
+                && response.Headers.Location is Uri location
+            )
+            {
+                target = new Uri(target, location);
+                if (
+                    !redirects
+                    || target.Scheme != "https"
+                    || !target.IsDefaultPort
+                    || target.UserInfo != ""
+                    || target.IdnHost
+                        is not (
+                            "github.com"
+                            or "raw.githubusercontent.com"
+                            or "release-assets.githubusercontent.com"
+                            or "objects.githubusercontent.com"
+                            or "github-releases.githubusercontent.com"
+                        )
+                )
+                    throw new Exception("Unexpected download redirect. Nothing was saved.");
+                continue;
+            }
+            response.EnsureSuccessStatusCode();
+            long? length = response.Content.Headers.ContentLength;
+            if (length > limit)
+                throw new Exception(tooLarge);
+            if (progress != null && length is > 0)
+                limit = length.Value;
+            using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            byte[] chunk = new byte[32768];
+            int count,
+                percent = 0;
+            long received = 0;
+            while ((count = await input.ReadAsync(chunk, token).ConfigureAwait(false)) > 0)
+            {
+                received += count;
+                if (received > limit)
+                    throw new Exception(tooLarge);
+                await output.WriteAsync(chunk.AsMemory(0, count), token).ConfigureAwait(false);
+                if (progress != null && received * 100 / limit > percent)
+                    progress.Report(percent = (int)(received * 100 / limit));
+            }
+            return;
+        }
+        throw new Exception("Too many GitHub redirects.");
+    }
+}

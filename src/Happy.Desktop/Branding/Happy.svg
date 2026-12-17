@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">Happy</title>
+  <desc id="desc">A lemon-yellow orb with two dark oval eyes and a wide, centered grin.</desc>
+  <defs>
+    <radialGradient id="sun" gradientUnits="userSpaceOnUse" cx="64" cy="25" r="97">
+      <stop offset="0" stop-color="#FFF899"/>
+      <stop offset=".38" stop-color="#FFEA43"/>
+      <stop offset=".7" stop-color="#FFD21C"/>
+      <stop offset=".93" stop-color="#FFA413"/>
+      <stop offset="1" stop-color="#F88719"/>
+    </radialGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="64" y1="25" x2="64" y2="64">
+      <stop offset="0" stop-color="#302034"/>
+      <stop offset=".56" stop-color="#17111F"/>
+      <stop offset="1" stop-color="#100D16"/>
+    </linearGradient>
+    <linearGradient id="cave" gradientUnits="userSpaceOnUse" x1="64" y1="70" x2="64" y2="107">
+      <stop offset="0" stop-color="#120D19"/>
+      <stop offset="1" stop-color="#371A37"/>
+    </linearGradient>
+    <linearGradient id="grin" gradientUnits="userSpaceOnUse" x1="64" y1="68" x2="64" y2="89">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FFF1D3"/>
+    </linearGradient>
+  </defs>
+  <path id="orb" fill="url(#sun)" d="M64 2 A62 62 0 1 1 64 126 A62 62 0 1 1 64 2Z"/>
+  <path id="rim" fill="#FFF6AA" d="M9 36 C19 15 40 2 64 2 C88 2 109 15 119 36 C106 17 86 6 64 6 C42 6 22 17 9 36Z"/>
+  <path id="eyes" fill="url(#ink)" d="M44 27 A8.5 15 0 1 1 44 57 A8.5 15 0 1 1 44 27Z M84 27 A8.5 15 0 1 1 84 57 A8.5 15 0 1 1 84 27Z"/>
+  <path id="smile" fill="url(#cave)" d="M21 63 C45 72 83 72 107 63 C110.5 61.7 112 64 110.5 68 C103.5 91 86 107 64 107 C42 107 24.5 91 17.5 68 C16 64 17.5 61.7 21 63Z"/>
+  <path id="teeth" fill="url(#grin)" d="M25 69 C48 76 80 76 103 69 C100 73.5 95.5 77.25 89 80 C82.5 82.75 73.5 85.5 64 85.5 C54.5 85.5 45.5 82.75 39 80 C32.5 77.25 28 73.5 25 69Z"/>
+  <path id="tongue" fill="#FF7767" d="M43 94.5 C49 90.5 58 89 64 91 C70 89 79 90.5 85 94.5 C79 99 71.5 101.5 64 101.5 C56.5 101.5 49 99 43 94.5Z"/>
+</svg>

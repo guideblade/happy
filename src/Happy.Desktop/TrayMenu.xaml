@@ -1,0 +1,73 @@
+<ContextMenu x:Class="Happy.Desktop.TrayMenu" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Happy.Desktop" Style="{DynamicResource Typography}" Placement="MousePoint" HasDropShadow="False" FontSize="13" Foreground="#F4F4F5" UseLayoutRounding="True" MinWidth="262" MaxWidth="330" AutomationProperties.Name="Happy">
+  <ContextMenu.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Dark.xaml" />
+      </ResourceDictionary.MergedDictionaries>
+      <Style TargetType="MenuItem">
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontFamily" Value="{x:Static local:AppFonts.Body}" />
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="MenuItem">
+              <local:SmoothBorder x:Name="Highlight" Background="Transparent" CornerRadius="{x:Static local:BorderMetrics.ControlCorner}" Padding="12,9" Margin="6,1">
+                <ContentPresenter ContentSource="Header" />
+              </local:SmoothBorder>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsHighlighted" Value="True">
+                  <Setter TargetName="Highlight" Property="Background" Value="{StaticResource SelectedFill}" />
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                  <Setter TargetName="Highlight" Property="Opacity" Value=".48" />
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+    </ResourceDictionary>
+  </ContextMenu.Resources>
+  <ContextMenu.Template>
+    <ControlTemplate TargetType="ContextMenu">
+      <local:SmoothBorder Background="{StaticResource Panel}" CornerRadius="20" BorderThickness="{x:Static local:BorderMetrics.All}" BorderBrush="{StaticResource Line}" Padding="0,0,0,5">
+        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+      </local:SmoothBorder>
+    </ControlTemplate>
+  </ContextMenu.Template>
+  <MenuItem IsEnabled="False" Focusable="False">
+    <MenuItem.Template>
+      <ControlTemplate TargetType="MenuItem">
+        <ContentPresenter ContentSource="Header" />
+      </ControlTemplate>
+    </MenuItem.Template>
+    <MenuItem.Header>
+      <StackPanel>
+        <StackPanel Margin="18,14,18,12">
+          <DockPanel>
+            <TextBlock x:Name="Elapsed" VerticalAlignment="Top" AutomationProperties.HelpText="{local:Ui 'Session time in hours and minutes'}" DockPanel.Dock="Right" Margin="18,0,0,0" Style="{StaticResource SessionClock}" />
+            <TextBlock x:Name="Status" Style="{StaticResource Title}" TextWrapping="Wrap" />
+          </DockPanel>
+          <TextBlock x:Name="Total" Style="{StaticResource Fine}" FontWeight="Normal" Typography.NumeralAlignment="Tabular" Margin="0,6,0,0" />
+        </StackPanel>
+        <Border Style="{StaticResource Divider}" Margin="0,0,0,5" />
+      </StackPanel>
+    </MenuItem.Header>
+  </MenuItem>
+  <MenuItem x:Name="ShowEditor" AutomationProperties.Name="{local:Ui 'Open Happy'}">
+    <MenuItem.Header>
+      <StackPanel Orientation="Horizontal">
+        <Path Style="{StaticResource Glyph}" Width="15" Height="15" Margin="0,0,10,0" Stroke="{StaticResource AccentIcon}" Data="M3 3H21V21H3Z M3 9H21 M9 9V21" />
+        <TextBlock Text="{local:Ui 'Open Happy'}" />
+      </StackPanel>
+    </MenuItem.Header>
+  </MenuItem>
+  <MenuItem x:Name="ExitEditor" AutomationProperties.Name="{local:Ui 'Exit Happy'}">
+    <MenuItem.Header>
+      <StackPanel Orientation="Horizontal">
+        <Path Style="{StaticResource Glyph}" Width="15" Height="15" Margin="0,0,10,0" Stroke="{StaticResource Muted}" Data="M10 3H4V21H10 M9 12H22 M17 7L22 12L17 17" />
+        <TextBlock Text="{local:Ui 'Exit Happy…'}" />
+      </StackPanel>
+    </MenuItem.Header>
+  </MenuItem>
+</ContextMenu>

@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>1.0.0</Version>
+    <Product>Happy</Product>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <ArtifactsRoot>$(MSBuildThisFileDirectory)artifacts/</ArtifactsRoot>
+  </PropertyGroup>
+</Project>

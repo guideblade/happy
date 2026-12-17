@@ -1,0 +1,107 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+
+namespace Happy.Desktop;
+
+public static class BorderMetrics
+{
+    public const double Width = 4;
+
+    // The page owns its outer space, including the end of a scrolling list.
+    const double PageInset = 20;
+    internal const double RelatedGap = 8;
+    public static Thickness SelectMenuMargin { get; } = new(0, RelatedGap, 0, RelatedGap);
+    internal const double CardGap = 12;
+    public static Thickness EditorInset { get; } = new(24, PageInset, 4, 0);
+    public static Thickness BannerMargin { get; } = new(0, 0, 20, PageInset);
+    public static Thickness NoticeMargin { get; } = new(24, PageInset, 24, PageInset);
+    public static Thickness NoticePadding { get; } = new(RowInset, CardGap, RowInset, CardGap);
+
+    // Give selection highlights the same clearance from the frame and the thumb.
+    const double ListGap = 4;
+    public static Thickness ListPadding { get; } = new(ListGap);
+    public static Thickness ThumbInset { get; } = new(ListGap, 1, 0, 1);
+    public static Thickness PageBottom { get; } = new(0, 0, 0, PageInset);
+
+    // Start and end inside rounded surfaces. One extra unit lives in the thumb's hit area.
+    const double TrackInset = 5;
+    public static Thickness TrackMargin { get; } = new(10, TrackInset, 10, TrackInset);
+    public static Thickness ListTrackMargin { get; } = new(0, TrackInset, 0, TrackInset);
+    public static Thickness TableTrackMargin { get; } = new(10, TrackInset, 0, TrackInset);
+    public static Thickness PageTrackMargin { get; } =
+        new(10, TrackInset, 0, PageInset + TrackInset);
+
+    // Insets end at the visible glyph. Keep the transparent part of an icon
+    // button in the gutter so its click target stays full size.
+    internal const double RowInset = 15;
+    internal const double DetailInset = 34;
+    internal const double IconPadding = 7;
+
+    internal static double EndIcon(double inset) => inset - IconPadding;
+
+    // The pin and right-facing chevron each have two units of side bearing
+    // in their square slots. Keep the text column fixed when aligning their ink.
+    internal static Thickness LeadingNarrowIcon(double gap) => new(-2, 0, gap + 2, 0);
+
+    internal const double RuleInset = 18;
+    public static Thickness RuleHeadingInset { get; } = new(RuleInset, 10, 0, 9);
+    public static GridLength RouteColumn { get; } = new(148);
+
+    // Align the heading with the visible track inside the larger click target.
+    public const double GroupSwitchWidth = 60;
+    public const double GroupTrackWidth = 48;
+    internal static Thickness GroupSwitchMargin { get; } = new(9, 0, 9, 0);
+    public static GridLength EnabledColumn { get; } =
+        new(GroupSwitchMargin.Left + GroupSwitchWidth + GroupSwitchMargin.Right);
+    public static Thickness EnabledHeadingInset { get; } =
+        new(GroupSwitchMargin.Left + (GroupSwitchWidth - GroupTrackWidth) / 2, 0, 0, 0);
+
+    // The header reserves the icon-only width. A localized action can expand
+    // the shared column for every group and its child rows.
+    public const double RuleActionsMinWidth = 96;
+
+    internal static ColumnDefinition RuleActionsColumn() =>
+        new() { Width = GridLength.Auto, SharedSizeGroup = "RuleActions" };
+
+    public static Thickness All { get; } = new(Width);
+    public static Thickness Top { get; } = new(0, Width, 0, 0);
+    public static Thickness Left { get; } = new(Width, 0, 0, 0);
+    public static Thickness Right { get; } = new(0, 0, Width, 0);
+
+    public static CornerRadius CardOuter { get; } = new(24);
+    public const double ControlRadius = 12;
+    public static CornerRadius ControlCorner { get; } = new(ControlRadius);
+
+    internal static FrameworkElement OutlineTarget(FrameworkElement item)
+    {
+        if (item is Thumb thumb && thumb.Template?.FindName("ThumbFill", thumb) is Border fill)
+            return fill;
+        // The app picker puts the check mark on the right. Ordinary checkboxes put it on the left.
+        if (item is CheckBox check && check.Template?.FindName("Box", check) is Border box)
+            return box;
+        if (
+            item is ListBoxItem or ComboBoxItem
+            && VisualTreeHelper.GetChildrenCount(item) > 0
+            && VisualTreeHelper.GetChild(item, 0) is SmoothBorder panel
+        )
+            return panel;
+        return item;
+    }
+
+    internal static double OutlineRadius(FrameworkElement target) =>
+        target is SmoothBorder border ? border.CornerRadius.TopLeft : ControlRadius;
+}
+
+// Border rounds its own paint only. Content, row highlights and hit testing
+// must share the same curve at the inside edge of the frame.
+public sealed class CardInterior : Grid
+{
+    protected override Geometry GetLayoutClip(Size layoutSlotSize)
+    {
+        double width = BorderMetrics.Width;
+        var outer = Rect.Inflate(new Rect(RenderSize), width, width);
+        return SmoothBorder.Outline(outer, BorderMetrics.CardOuter.TopLeft, width);
+    }
+}

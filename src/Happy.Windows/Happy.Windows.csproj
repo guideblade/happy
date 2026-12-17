@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Happy.Core/Happy.Core.csproj" />
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+    <InternalsVisibleTo Include="Happy" />
+    <InternalsVisibleTo Include="Happy.Tests" />
+    <Compile Include="$(ArtifactsRoot)generated/ComponentHashes.g.cs" Link="Generated/ComponentHashes.g.cs" />
+  </ItemGroup>
+  <Target Name="CheckNativeComponents" BeforeTargets="CoreCompile" Condition="!Exists('$(ArtifactsRoot)generated/ComponentHashes.g.cs')">
+    <Error Text="Build the native helpers and rule worker first. Run scripts/Build.ps1 from the repository root." />
+  </Target>
+</Project>

@@ -1,0 +1,141 @@
+name: Windows
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    name: Build, test and install
+    runs-on: windows-2025
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify tag, test application and package installer
+        id: package
+        run: |
+          $options = @{}
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $options.Tag = $env:GITHUB_REF_NAME }
+          ./scripts/Release.ps1 @options
+      - name: Check install, repair, shortcuts and removal on clean Windows
+        env:
+          INSTALLER: ${{ steps.package.outputs.installer }}
+          HAPPY_RUNNER: ${{ runner.environment }}
+        run: ./scripts/Test-Installer.ps1 -Setup $env:INSTALLER -HostedRunner
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Happy-windows-x64
+          path: ${{ steps.package.outputs.installer }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create GitHub release
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Happy-windows-x64
+          path: installer
+      - name: Verify installer and release intent for the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$VERSION" ]]
+          [[ "$SHA256" =~ ^[0-9A-F]{64}$ ]]
+          file="Happy-Setup-$VERSION-x64.exe"
+          cd installer
+          printf '%s  %s\n' "$SHA256" "$file" | sha256sum --check --strict
+          # A matching version alone creates a draft. An explicit annotated tag
+          # opts this release into publication after the Windows checks pass.
+          flags=(--draft)
+          replace=""
+          api="repos/$GITHUB_REPOSITORY/git"
+          tag=$(gh api "$api/ref/tags/$GITHUB_REF_NAME" --jq '.object | select(.type == "tag") | .sha')
+          if [[ "$GITHUB_EVENT_NAME" == push && -n "$tag" ]]; then
+            message=$(gh api "$api/tags/$tag" --jq '.message')
+            target=$(gh api "$api/tags/$tag" --jq '.object.sha')
+            [[ "$target" == "$GITHUB_SHA" || "$tag" == "$GITHUB_SHA" ]]
+            if [[ "$message" == "Publish Happy $VERSION" ]]; then
+              flags=()
+            elif [[ "$message" == "Replace Happy $VERSION "* ]]; then
+              replace=${message##* }
+              [[ "$replace" =~ ^[a-f0-9]{64}$ && "$message" == "Replace Happy $VERSION $replace" ]]
+            fi
+          fi
+          {
+            echo "Happy routes Windows apps, domains and IP ranges through the VPNs you choose."
+            echo
+            echo "Download **$file** for Windows x64. It includes the .NET 10 Desktop Runtime."
+            echo
+            echo "On first launch, choose **Add route** and import a subscription or single server. Happy starts disconnected."
+            echo
+            echo "For a manual update, exit Happy from the tray. Your VPN can stay connected. The installer is unsigned."
+            echo
+            echo "SHA-256 for $file"
+            echo
+            echo "    $SHA256"
+            echo
+            echo "[sing-box source](https://github.com/SagerNet/sing-box/tree/v1.14.9) · [Xray-core source](https://github.com/XTLS/Xray-core/tree/v26.10.31)"
+            echo
+            echo "[Guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/Guide.md) · [Third-party sources and notices]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/ThirdParty.md)"
+          } > "$RUNNER_TEMP/notes.md"
+          if [[ -z "$replace" ]]; then
+            gh release create "$GITHUB_REF_NAME" "$file" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag "${flags[@]}" --title "Happy $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+            exit 0
+          fi
+
+          # Only replace the explicitly reviewed installer. Keep the old asset
+          # available until GitHub confirms the new upload and its digest.
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          current="$releases/tags/$GITHUB_REF_NAME"
+          old=$(gh api "$current" | jq -er --arg name "$file" --arg sha "sha256:$replace" '
+            select(.immutable != true and .draft == false and (.assets | length) == 1)
+            | .assets[0] | select(.name == $name and .digest == $sha) | .id')
+          pending="$file.$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cp "$file" "$pending"
+          gh release upload "$GITHUB_REF_NAME" "$pending" --repo "$GITHUB_REPOSITORY"
+          new=$(gh api "$current" | jq -er --arg name "$pending" --arg sha "sha256:${SHA256,,}" '
+            .assets[] | select(.name == $name and .digest == $sha) | .id')
+          [[ "$(gh api "$api/ref/tags/$GITHUB_REF_NAME" --jq '.object.sha')" == "$tag" ]]
+          rename_asset() {
+            gh api --silent -X PATCH "$releases/assets/$1" -f name="$2"
+          }
+          rename_asset "$old" "$file.previous"
+          if ! rename_asset "$new" "$file"; then
+            rename_asset "$old" "$file"
+            exit 1
+          fi
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+          gh api --silent -X DELETE "$releases/assets/$old"

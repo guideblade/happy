@@ -1,0 +1,120 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+
+namespace Happy.Platform;
+
+static class RuleClient
+{
+    internal static RuleUpdate Prepare(Policy p, string op, string previous) =>
+        new(
+            op,
+            Convert.ToHexString(RandomNumberGenerator.GetBytes(16)),
+            p.Scope,
+            previous,
+            Engine.Revision(p),
+            p.DefaultRoute,
+            p.EffectiveRules().ToArray()
+        );
+
+    internal static async Task<int> Send(RuleUpdate request, Func<string, int> command)
+    {
+        var payload = JsonSerializer.SerializeToUtf8Bytes(request, RuleUpdate.Options);
+        if (payload.Length > RuleUpdate.Limit)
+            throw new Exception("This rule list exceeds the 2 MB update limit.");
+        var digest = Convert.ToHexString(SHA256.HashData(payload));
+        var acl = new PipeSecurity();
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(
+            new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+                PipeAccessRights.FullControl,
+                AccessControlType.Deny
+            )
+        );
+        acl.AddAccessRule(
+            new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow
+            )
+        );
+        acl.AddAccessRule(
+            new PipeAccessRule(
+                WindowsIdentity.GetCurrent().User!,
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow
+            )
+        );
+        using var pipe = NamedPipeServerStreamAcl.Create(
+            "RouteLock.rules." + digest,
+            PipeDirection.Out,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
+            4096,
+            65536,
+            acl
+        );
+        using var deadline = new CancellationTokenSource(12000);
+        async Task Transfer()
+        {
+            await pipe.WaitForConnectionAsync(deadline.Token);
+            await pipe.WriteAsync(BitConverter.GetBytes(payload.Length), deadline.Token);
+            await pipe.WriteAsync(payload, deadline.Token);
+        }
+        var tx = Transfer();
+        var start = Task.Run(() => command(digest));
+        await Task.WhenAny(tx, start);
+        if (start.IsCompleted)
+            deadline.Cancel();
+        try
+        {
+            await tx;
+        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+        var result = await start;
+        if (!tx.IsCompletedSuccessfully && result == 0)
+            return RuleUpdate.Timeout;
+        return result;
+    }
+
+    internal static async Task<bool> TryUpdate(Policy saved, string operation)
+    {
+        if (!Machine.RulesEnabled)
+            return false;
+        if (PolicyStore.Load().Id != saved.Id)
+            throw new Exception("Saved settings have changed. Reopen this window before applying.");
+        var state = Machine.State();
+        if (
+            operation == "stage"
+                ? state.Mode != "OFF"
+                : state.Mode != "ON" || state.State is not ("DIRECT" or "READY")
+        )
+            throw new Exception("Wait for a stable router state before applying rules.");
+        if (operation == "apply" && state.Rev == Engine.Revision(saved))
+            return true;
+        var request = Prepare(saved, operation, operation == "stage" ? "" : state.Rev);
+        int result = await Send(request, digest => Machine.RunSwitch("rules", digest));
+        if (result == RuleUpdate.ScopeChanged)
+            return false;
+        if (result != 0)
+            throw new Exception(
+                result switch
+                {
+                    RuleUpdate.Stale =>
+                        "The active configuration changed. Review the current settings and try again.",
+                    RuleUpdate.Invalid =>
+                        "The router rejected these rules. Check the destinations and profiles.",
+                    RuleUpdate.Restored =>
+                        "The router could not load the rules. The previous configuration was restored.",
+                    RuleUpdate.Recovery =>
+                        "The previous connection could not be verified. Check Connection.",
+                    _ =>
+                        $"Rule update returned {result}. Check the active state before trying again.",
+                }
+            );
+        return true;
+    }
+}

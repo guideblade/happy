@@ -1,0 +1,186 @@
+using System.Windows;
+
+namespace Happy.Desktop;
+
+static class Program
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (args is ["--backup-before-install"])
+        {
+            try
+            {
+                UserBackups.Capture(PolicyStore.Home, update: true);
+                return 0;
+            }
+            catch
+            {
+                return 1;
+            }
+        }
+        if (args.Length == 2 && args[0] == "--admin")
+        {
+            try
+            {
+                return Machine.Admin(args[1]);
+            }
+            catch (Exception e)
+            {
+                return e.HResult == 0 ? 1 : e.HResult;
+            }
+        }
+        if (args.Length == 1 && args[0] == "--verify-controls")
+        {
+            try
+            {
+                var result = Machine.VerifyControls();
+                Console.WriteLine("Read-only switch check returned " + result + ".");
+                return result;
+            }
+            catch
+            {
+                Console.WriteLine("Switch verification unavailable.");
+                return 1;
+            }
+        }
+        if (args.Length == 1 && args[0] == "--verify-rules")
+        {
+            try
+            {
+                var saved = PolicyStore.Load();
+                string destination = Guid.NewGuid().ToString("N") + ".invalid";
+                var request = RuleClient.Prepare(saved, "dry", Machine.State().Rev);
+                request = request with
+                {
+                    Rules = [.. request.Rules, new Rule("Exact host", destination, "Block")],
+                };
+                var result = RuleClient
+                    .Send(request, digest => Machine.RunSwitch("rules", digest))
+                    .GetAwaiter()
+                    .GetResult();
+                Console.WriteLine("Read-only rule validation returned " + result + ".");
+                return result;
+            }
+            catch
+            {
+                Console.WriteLine("Could not run rule verification.");
+                return 1;
+            }
+        }
+        if (args.Length == 1 && args[0] == "--check-dns-update")
+        {
+            try
+            {
+                if (Machine.CanUpdate(PolicyStore.Load()))
+                {
+                    Console.WriteLine(
+                        "Current router, default VPN HTTPS and dual-stack DNS checks passed."
+                    );
+                    return 0;
+                }
+            }
+            catch { }
+            Console.WriteLine("DNS update preflight unavailable. Nothing was changed.");
+            return 4;
+        }
+        if (args.Length > 0 && args[0] == "--check-installed")
+        {
+            try
+            {
+                var p = PolicyStore.Load();
+                Engine.Check(Engine.Plan(p, ping: p.HasTcpPing ? PingGateway.Create() : null));
+                Engine.Check(Engine.Plan(p, true));
+                Engine.Verify(Path.Combine(Engine.Here, "Guard.exe"), Native.Hash);
+                Engine.Verify(Path.Combine(Engine.Here, "Switch.exe"), Native.SwitchHash);
+                var status = Machine.State();
+                Console.WriteLine(
+                    "Controller available: "
+                        + Machine.ControlsEnabled()
+                        + ". Active configuration matches: "
+                        + (status.Rev == Engine.Revision(p))
+                );
+                Console.WriteLine(
+                    "Validated "
+                        + p.Profiles.Count
+                        + " encrypted routes, "
+                        + p.Rules.Count
+                        + " rules, normal and paused engine configuration. Service installed: "
+                        + Machine.Installed
+                );
+                return 0;
+            }
+            catch
+            {
+                Console.WriteLine("Local verification failed");
+                return 2;
+            }
+        }
+        if (args.Length > 0 && args[0] == "--check-default")
+        {
+            try
+            {
+                var p = PolicyStore.Load();
+                Engine.Probe(p, p.DefaultRoute).GetAwaiter().GetResult();
+                Console.WriteLine(
+                    "Default route reached HTTPS 204 through isolated loopback proxy."
+                );
+                return 0;
+            }
+            catch
+            {
+                Console.WriteLine("The default VPN could not complete the connectivity check.");
+                return 3;
+            }
+        }
+        // Only the interactive editor owns the tray. The separate command-line
+        // and elevated actions above must still be able to run while it is open.
+        using var wake = new EventWaitHandle(
+            false,
+            EventResetMode.AutoReset,
+            @"Local\Happy.Desktop."
+                + System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value,
+            out bool first
+        );
+        if (!first)
+        {
+            wake.Set();
+            return 0;
+        }
+        var app = new Application();
+        _ = new FocusCues();
+        _ = new Hover();
+        try
+        {
+            UiLanguage.Current.Load();
+            var shell = new Shell();
+            shell.EnableTray(args is ["--updated-in-tray"]);
+            shell.StartAppUpdates();
+            var activation = ThreadPool.RegisterWaitForSingleObject(
+                wake,
+                (_, _) => shell.Dispatcher.InvokeAsync(shell.RestoreEditor),
+                null,
+                Timeout.Infinite,
+                false
+            );
+            try
+            {
+                return app.Run(shell);
+            }
+            finally
+            {
+                activation.Unregister(null);
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                Tr(
+                    "The window could not open. Use Happy Emergency Unlock from Start if necessary. Error type "
+                ) + ex.GetType().Name,
+                "Happy"
+            );
+            return 1;
+        }
+    }
+}

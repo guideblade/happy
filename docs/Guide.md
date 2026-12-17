@@ -1,0 +1,231 @@
+# Happy for Windows
+**Windows x64 · .NET 10 Desktop**
+
+## Install, update or remove Happy
+
+Run the Windows x64 installer while signed into your own Windows account. Check the SHA-256 against the release notes. Setup includes Microsoft's .NET 10 Desktop Runtime and may ask for permission to install it. It adds Happy and Happy Emergency Unlock to Start. On a new PC the Home screen opens empty and disconnected.
+
+Choose **Home → Add route**. For a provider subscription, name the route, paste the HTTPS link, select **Load servers**, then choose a server and **Use server**. For a single server, use the clipboard or import a file. The first route becomes the default. [Test your first connection](#first-connection) before relying on it.
+
+In **Settings → Updates**, select **Check now** or choose a schedule for this Windows account. By default Happy checks GitHub shortly after startup and daily while open, including in the tray. GitHub sees the IP used for that request. Choose **Manual only** to disable background checks. A dot beside Settings means a newer stable version is available.
+
+**Download automatically** prepares the installer and waits for you to choose **Install and restart**. **Download and install** also installs when the editor is idle in the tray or when you exit. The editor returns to the tray after a background update. If you chose Exit, it stays closed. A major upgrade such as 1.x to 2.x always requires you to select both download and install. Happy verifies the installer against the SHA-256 published by GitHub before launching it. The installer is unsigned.
+
+Only the desktop app restarts during an update. The running VPN service, active routes and lockdown stay in place. To update or repair manually, select **Exit Happy** in the tray and run setup. Setup also works while connected. A replacement installer with the same version number requires a manual update.
+
+Before removing Happy, switch off the connection and select **Exit Happy** in the tray. Use **Settings → Apps → Installed apps** in Windows to remove the desktop app. Uninstall keeps encrypted settings and the machine service files. To revoke switch and rule permissions, use **Settings → Windows approval** before uninstalling. Other Windows users may still rely on the service.
+
+### Local data and recovery
+
+Happy stores your settings in `%LOCALAPPDATA%\RouteLock`. Windows user-scoped encryption protects routes, rules and subscription credentials in `policy.bin`, the device seed in `installation.bin` and pending domain checks in `domain-checks.bin`. Language, accent, update preference and session totals are ordinary local files.
+
+Before replacing the editor, Setup copies these settings to `Backups\Updates` and verifies every copy. A failed backup stops installation. Before replacing a saved policy, Happy also copies the previous encrypted file to `Backups\Policies`. Each history keeps its five most recent snapshots independently. They stay on this PC and do not include the machine service, address cache or installers.
+
+To recover, exit Happy from the tray. On the same PC and Windows account, copy the contents of the desired timestamped folder back into `%LOCALAPPDATA%\RouteLock`, keeping any subfolders. Reopen Happy and review your routes before applying changes. Restoring a file leaves the running router alone.
+
+## The editor
+
+Keyboard navigation outlines the focused control. Moving or clicking the mouse, scrolling, and using touch or pen hide the outline. Selections and text cursors stay visible.
+
+With a mouse, trackpad or hovering pen, the item under the pointer highlights immediately, even while scrolling. Each highlight fades over 110 ms when you leave its item, even when you move directly to the next one. Touch taps work without hover. Turn off animation effects in Windows accessibility settings to remove motion from the interface.
+
+Choose **Settings → Language → Русский** to use Happy in Russian. To switch back, choose **Настройки → Язык интерфейса → English**. The language changes immediately and is saved for your Windows account. It leaves saved routes, rules and the active connection untouched.
+
+In **Settings → Accent color**, pick a preset, drag the color and hue controls, or enter six hex digits. Use the arrow keys for fine adjustments and hold Shift for larger steps. Happy saves the color for your Windows account as you go. **Reset to default** restores `#25B7F5`.
+
+**Settings → About Happy** shows the installed version, build ID when available and Windows architecture. Use **Copy version** to share those details in a bug report. **Licenses** opens the local notices for the bundled engines, driver, fonts and flag artwork.
+
+Happy was previously called RouteLock. Windows services, the network adapter, recovery prompts and storage folders retain the RouteLock name so existing installations keep their settings and emergency access.
+
+## Recover normal internet access
+
+Normally, use **Off** in the banner. If the switch fails, go to **Connection → Recovery → Emergency unlock**. If the editor is unavailable, open **Start → Happy Emergency Unlock**. Choose **Yes** and approve Windows elevation. This standalone tool works without the desktop app or an internet connection. It stops Happy, returns its service to manual startup and removes only Happy's own filters. This restores ordinary Windows routing, so apps can then connect outside the VPN. Other VPNs or firewall policies can still affect your connection.
+
+If the shortcut is missing, open **Guard.exe** in the app folder under LocalAppData → Programs → RouteLock or in Program Files → RouteLock. With the app installed, a local administrator can also run the command below in an elevated PowerShell window.
+
+~~~powershell
+$tool = Join-Path $env:ProgramFiles 'RouteLock\Guard.exe'
+$run = Start-Process -FilePath $tool -ArgumentList 'rescue' -Wait -PassThru -WindowStyle Hidden
+$run.ExitCode
+~~~
+
+Zero means the operation succeeded. Keep the recovery tool and an administrator account available. Never delete the program files while lockdown is active.
+
+## Connect or disconnect
+
+The switch in the top right controls the entire PC. Turning it on enables lockdown across restarts. The banner shows **Connected** when the router reports ready. A waiting or stopped tunnel can leave traffic blocked. Switching off restores ordinary Windows networking, including for apps assigned to a VPN.
+
+**Apply changes** appears when the active router has settings waiting to be applied. A subscription refresh alone leaves the active settings unchanged. Happy waits for the updated router to become ready. If that fails it attempts to restore the previous active settings. Check the banner before retrying.
+
+**Connection → Pause VPNs** keeps lockdown enabled. Only Direct exceptions can connect. Choose **Resume VPNs** to reconnect. If the router itself is down, even Direct rules can be unavailable. Use the independent Emergency Unlock shortcut if needed.
+
+### Open Happy at sign-in
+
+Under **Settings → Startup**, select **Open Happy when I sign in** to open the window for your Windows account. Clear it to stop opening the window automatically. If Windows has disabled Happy under **Settings → Apps → Startup**, enable it there too.
+
+The VPN service runs independently. **On** starts protection at boot, **Pause** keeps only Direct exceptions available, and **Off** stays off. Opening or closing the window leaves that choice unchanged.
+
+### Tray and session time
+
+Closing the window keeps Happy in the Windows notification area. Click the Happy icon or open the app again to restore the window. Right-click for the current session, total usage and **Exit Happy**. Exiting asks for confirmation and leaves protection unchanged.
+
+The banner and tray show elapsed protection time in hours and minutes. Pausing VPNs, applying settings and keeping a trial continue the session. Turning protection off ends it. The clock shows **9999** from 9,999 hours onward. **Settings** and the tray include the uncapped total across sessions. Happy keeps one local checkpoint in `%LOCALAPPDATA%\RouteLock\usage.json`, with no addresses, route names or traffic history.
+
+When you reopen Happy, it uses the running service’s start time or the latest stop time to recover elapsed time. Sessions that both start and finish while the app is fully exited may be missing. Keeping Happy in the tray lets it observe each transition.
+
+### Windows approval
+
+Use **Settings → Approve this account** to authorize the current Windows administrator account once. The on-demand RouteLock Switch service can turn protection on or off, pause and resume with the last approved settings. The service exits after each request. Only one account can be assigned at a time.
+
+**Settings → Approve rule changes** extends that permission to app, domain, exact host and IP or CIDR rules. Windows asks once during setup, which leaves current routing in place. The saved configuration must match the installed one during setup. With permission enabled, choose **Apply changes** in the top banner after editing rules. New rules can direct traffic through existing routes, Direct or Block. You can also change the default to another approved route or Block. When protection is off, rule edits take effect the next time you turn it on.
+
+The rule worker receives only routing data and revision identifiers over a temporary local pipe. It checks each match, limits destinations to approved routes, Direct and Block, and validates both the active and paused versions before replacing the encrypted settings. Updates are limited to 10,000 rules and 2 MB per request. Applying changes briefly interrupts existing connections. If the router cannot report the new revision, the worker attempts to restore the previous settings. The status check does not verify connectivity to every destination.
+
+Other local programs running as the same user can also turn off lockdown and, if authorized, redirect traffic outside a VPN. Choose **Settings → Remove rule access** to keep just the power switch permission. **Remove account access** revokes both. Neither action interrupts the current connection.
+
+Applying a different VPN server, adding a route, changing cache preferences, provisioning machine components, clearing the cache, running a trial and using Emergency Unlock still require Windows approval. Refreshing a server list does not. Approve with the same Windows account that runs Happy.
+
+## Routes and servers
+
+A **route** is the named VPN that a rule can use. A **subscription** supplies a list of servers for one or more routes. Selecting or testing a server leaves the power switch unchanged.
+
+1. Open **Home → Add route**. The first route becomes your default. You can change it with **Set default** or the route selector in the sidebar.
+2. **Subscription link** imports your provider’s HTTPS server list. **Servers** opens the searchable list. Pick a server and choose **Use server**. This changes every rule that points to that route. **Refresh** fetches new data manually. If the current server cannot be identified, choose a replacement or cancel.
+3. For two servers from one provider at the same time, pick the second one and check **Use as a separate route**. Give the route a unique name. Each route has its own selection and refresh action.
+4. **Single server** accepts VLESS TCP with REALITY or TLS, WebSocket with TLS, a compatible JSON server, or a standard single-peer WireGuard configuration. A corporate VPN requiring a vendor client, device enrollment or interactive SSO is outside this version's supported formats. Use only routes your organization authorizes.
+5. Click **Ping** to measure the selected server. For VLESS, Happy opens a fresh VPN connection and times an HTTPS GET to `https://www.gstatic.com/generate_204` through it. The test includes tunnel setup and waiting for response headers. It excludes starting the local engine and waiting for a test slot. The site sees the VPN exit address. Happy sends no cookies and follows no redirects. Only the expected HTTP 204 response earns a time. **VPN error** means the tunnel could not be opened. **HTTPS error** means the site check failed. Click the result to retry. WireGuard uses ICMP echo over the current route, which some networks block.
+6. In **Servers**, choose **Ping all** to compare the whole list, even when search filters the rows. Happy checks up to six configurations concurrently. Servers that share an address can use different routes and get their own measurements. **Stop** keeps completed results. **Fastest first** puts successful responses first. Only **Use server** saves a selection.
+7. While connected, Happy uses the router’s approved endpoints for VLESS tests. After a refresh, **Select first** identifies a new destination outside the router’s approved list. Select the server and apply the change to test it while connected. The router accepts up to 2,048 distinct subscription endpoints across approved routes. Disconnect to test a new list before saving it or to measure additional endpoints. If VPNs are paused, resume them to test. **Other VPN** means Windows reported another active tunnel with a gateway while Happy was disconnected. Disconnect the other VPN and retry.
+
+### Default route
+
+At the bottom of the sidebar, choose the VPN for apps and sites that match no rule. If that VPN fails, its traffic stays blocked. **Block unmatched traffic** keeps everything without a matching rule offline while protection is active. Explicit rules continue to work. To start protection from Off or run a trial, first choose a default VPN. Saving a default does not change a live session until you apply the settings.
+
+## Tools
+
+**Connection → Connection diagnostics** shows download and upload speeds on Happy’s Windows adapter. The display updates every second while visible. It includes Direct traffic crossing the adapter. The first sample, a disconnected adapter and counter resets show a dash. These measurements stay in memory.
+
+- **My IP** shows your public address and connection details after a check. Hover over a row to see its label.
+- **Check IP and location** or **Refresh** sends one HTTPS lookup to [ipwho.is](https://ipwhois.io/documentation) using current network settings. That service sees the public address used to reach it. Different destinations can use different routes. Happy does not send the local address, route names or rules. Location and coordinates are estimates. Results can include IPv4 or IPv6, time zone, AS number, ISP and organization.
+- Click a row or press **1–7** to copy its value to the Windows clipboard. Copied values can remain in clipboard history.
+- Happy keeps the last successful check in memory for **15 minutes**, even if you switch tabs. **Refresh** checks again immediately. Reopening the tool and reaching the time limit send no requests. Happy clears the result when you close the editor, change servers or the default route, resume Windows, or when it detects a network, protection or active routing change.
+- **Website check** tests a domain or URL through a selected VPN route. Press **Enter** or choose **Test website** to send an HTTPS request to the host on port 443. It omits the pasted path, cookies, query and fragment, and stops at the first response. An HTTP status means the server answered, even when access was denied. The elapsed time includes starting the test engine and negotiating the connection. Apply pending changes before testing a connected VLESS route. Disconnect Happy before testing a WireGuard route.
+
+### Subscription details
+
+On import or refresh, the route card shows any title, traffic allowance, expiry date, message and suggested refresh interval your provider supplies. Your own route name stays the same. The circle shows the percentage of your allowance remaining, with **∞** for unlimited plans. Hover over it to see usage including uploads and downloads as of the last refresh. Hover over the clock and date to see the local expiry time. Refresh defaults to **Manual only**. In **Home → Edit → Automatic subscription refresh**, choose a fixed interval or **Provider schedule**. Happy uses the suggested interval between one hour and seven days, falling back to 24 hours when no interval is supplied. It checks for overdue updates on launch and every minute while open, including in the tray. Routes with the same subscription and registration setting that are due together share one download.
+
+Manual and scheduled refreshes update the available servers and provider details. The selected connection stays pinned, even after a restart. If the provider removes that server or changes its connection settings, **Review servers** lets you choose a replacement. The previous settings may stop working if the provider retires them. If device registration needs approval, refresh manually. A failed scheduled check waits 30 minutes before retrying.
+
+If the provider returns HTTP 503, Happy retries once after a short wait unless the provider requests more than five seconds. A failed refresh leaves the saved list intact.
+
+**Account** and **Support** appear for HTTPS links supplied by the provider. Review the destination before opening it in your browser.
+
+## Subscription privacy
+
+Routes marked **VLESS · Xray** use the bundled Xray engine for VLESS TCP / REALITY links with a supported FinalMask TCP fragment setting. Happy selects the engine automatically. Happy reads the original link from the encrypted route. Existing subscriptions need no reimport. Other transport settings may require a different client. A route that cannot be compiled prevents activation.
+
+The main router keeps the routing rules and Windows tunnel. The Xray helper receives a separate encrypted loopback connection for each selected compatibility route. The helper connects back to the router over an authenticated loopback socket restricted to its configured gateway and port. It has no additional Happy firewall exception. Pausing VPNs stops the helper. If either engine exits unexpectedly, the service restarts the pair subject to the trial retry limit. This can temporarily interrupt other connections.
+
+When a provider explicitly requires device registration, Happy asks before retrying with a device ID. Approving can occupy a slot on your subscription. The ID is derived from a random installation key and the provider’s HTTPS host and port. The key stays encrypted under your Windows account. Happy sends no PC name, hardware serial number or identifier from another app. The provider still sees normal network information such as the source IP, subscription request and client name.
+
+The ID is reused on manual and scheduled refreshes for each approved route. To withdraw permission, open **Home → Edit**, clear **Send device ID on refresh** and save. Happy will ask before sending the ID again for that route. Keep your subscription URL private.
+
+## Build a routing policy
+
+**Routing rules → Add rule** accepts an executable, domain, IP or CIDR range. **Import list** takes one match per line using the same type and route. Choose a VPN route, Direct or Block. Direct uses the ordinary internet connection and exposes that public IP. Select a full executable path for a direct app rule. An app name alone is available for VPN and block rules.
+
+Specific destinations take precedence over app rules. **Exact host** matches a single hostname. **Domain** matches that domain and all its subdomains, at any depth. An exact host takes priority over a broader domain rule. The longest domain suffix or network prefix wins. Full paths take precedence over executable names. The default handles everything else. Removing a route changes its rules to Block and blocks unmatched traffic if it was the default. There is no automatic failover to a different route.
+
+For example, choose a default VPN, route `example.org` through a second route, and use Direct for a single local app. A more specific rule for `private.example.org` can use a third route. These examples are illustrative. New installations contain no routes or exceptions.
+
+When the router is running, use **Apply changes** in the top banner to apply edits. Existing connections are interrupted when the engine restarts.
+
+### Organize rules
+
+**Routing rules** starts with your personal rules grouped by route. Click a heading to expand or collapse it. Search looks inside collapsed groups. Choose **New group** and give it a name. Assign rules in the rule editor or edit the group to move several rules at once. **Select visible** only selects matches in the current search.
+
+Each group has an **On/Off** switch. **Off** skips every rule in that group, including matches hidden by search. The rules stay saved, searchable and editable. Switching off a subscription also pauses daily checks. The switch on a **By route** group covers only the personal rules shown under that route. It leaves custom groups, subscriptions and the default route alone.
+
+Other matching rules take over, then the default route. For example, turning off a group that blocks a site could let a Direct rule match it. When protection is running, choose **Apply changes** in the top banner to activate all pending changes together. This can briefly interrupt connections. Otherwise, saved settings take effect the next time you turn protection on.
+
+Use the pencil to rename a group or change its membership. A group can include different destinations, apps and routes. Moving rules keeps their priority and adopts the destination group's switch. Removing a group returns its rules to their automatic route groups. You can also assign rules to a group in the rule editor or when importing a list.
+
+### Ad blocking
+
+**Ad blocking** offers seven optional lists. Advertising and Privacy use [V2Fly](https://github.com/v2fly/domain-list-community), [RU AdList](https://github.com/easylist/ruadlist), [AdGuard](https://github.com/AdguardTeam/AdguardFilters) and [EasyPrivacy](https://github.com/easylist/easylist). VPN privacy offers [UnRKN](https://github.com/UnRKN/ru-blocklist) Standard and Extended. **These can block entire services**, including banking, Yandex, Ozon and Gosuslugi. Review the domains before enabling either list.
+
+Choose **Install** to download a preview, or **Custom lists → Add list** to paste domains or supply a public GitHub raw or release file URL. Pasted lists are local snapshots. Happy understands domain names, domain: and full: entries, simple hosts records and whole-domain filters such as `||example.org^`. It skips browser-specific rules, paths, wildcards, modifiers and exceptions. Blocking a whole domain can affect every app and cannot remove ads delivered alongside content on the same host.
+
+Confirm **Install** to save a list. Use its switch to pause or resume it, **Manage** to inspect or remove it, or the refresh button to check for updates. Enabled subscriptions can check daily and updates wait for review. **Apply changes** activates all saved edits together while protection is on. Blocking lists are managed separately from Routing rules. Personal domain and exact host rules take priority, then blocking lists, then ordinary subscriptions. To allow a site, add a personal rule for its domain or exact host through the desired route.
+
+**Ad blocking → Spotify** manages a separate portable copy of [BurntSushi](https://github.com/OpenByteDev/burnt-sushi/releases/latest). **Install** and **Update** contact GitHub for the latest stable release and verify its size and SHA-256 checksum before saving it. This checks the file against GitHub’s release metadata. Use **Start** only if you trust this third-party app to modify Spotify while it runs. It runs independently of Happy and protection. Use BurntSushi’s own tray icon to exit before updating or removing it. **Remove** deletes only Happy’s managed executable and its release record. Other copies stay in place.
+
+### Subscribe to domains
+
+Choose **Routing rules → Subscribe**. Enter one or more categories from the [V2Fly community list](https://github.com/v2fly/domain-list-community), or choose a public GeoSite or text file on GitHub. V2Fly downloads are checked against the release checksum. Regional presets are optional. A preset simply fills in the source and category for review.
+
+**Routing link** decodes a routing link locally and reads its DirectSites domains and GeoSite categories. The preview shows where the data will come from. IP ranges, GeoIP, DNS, block, proxy and other settings are excluded. Happy can also subscribe to a public GitHub release or raw.githubusercontent.com file. For a plain text file, use one domain per line, prefix exact hosts with **full:** and use # for comments. For a one-time paste, use **Import list** on the routing page.
+
+Preview, filter and check the domains, then choose a name and a route. Only exact hosts and domains including subdomains are supported. Whole top-level domains, regular expressions and keyword matches are skipped to keep subscriptions narrow. Add top-level domains yourself if needed. A Direct subscription sends matching connections from any app outside the VPN, exposing your ordinary public IP. The source is maintained by a third party. Review the contents before saving.
+
+Personal domain rules cover their whole subtree even when an imported match is more specific. Personal exact hosts cover only the named host. For overlaps between subscriptions, the first list owns identical matches. Otherwise the usual exact-host and domain specificity rules apply. Removing or disabling a list or a personal exception can reveal a different match underneath. The lists and all personal rules together must fit the existing 10,000-rule and 2 MB update limits.
+
+### Review updates
+
+Daily checking runs in the desktop app. It checks at launch if due, then roughly every 24 hours while open. The router alone does not download updates. Use the refresh icon to check earlier. A banner inside Happy offers **Review** when entries change. Inspect additions and removals, then **Approve update**, **Skip this update** or cancel. A failed check leaves the previous list in place. The locally encrypted inbox keeps pending changes between sessions.
+
+Approval saves the subscription locally. Choose **Apply changes** in the top banner to activate all pending edits together, including unrelated personal edits. This briefly interrupts existing connections. Turning protection back on also uses saved settings. **Manage subscription** lets you change the route, switch off daily checks, disable the group or unsubscribe.
+
+### Choose apps by name
+
+In **Routing rules → Add app**, search by name, initials or executable. Use ↑ and ↓ to move and Enter to select. You can also click a result. Choose **Running** to focus on open apps. Launch a missing app yourself and press the refresh button in the picker. The same search is available in **Add rule → App**.
+
+Check each file you want, choose a route and save. **Selected** shows the files you have checked across searches. Each file becomes an independent rule that you can edit or remove later. To change an existing rule, edit it in **Routing rules**. Use **Apply changes** in the top banner to update a running router.
+
+One path covers all processes using that executable. **Related files** suggests nearby programs with matching product or publisher information. Suggestions can include unrelated tools and may miss helpers. Only select the ones you recognize. A shared executable can carry traffic for multiple apps. Launching a program from another app does not make it inherit the first app's rule.
+
+**Advanced · .exe** lets you browse for one or several files or type a path. If an app moves to a versioned folder after an update, edit its rule and replace the old path. A moved executable will follow the other matching rules or the default until you update it.
+
+The picker looks locally at accessible running programs in this Windows session, shortcuts, app registrations, package manifests and saved app paths. It only lists apps that resolve to executable files. URL shortcuts, protected processes and some launcher-based games may be missing. Discovery runs in memory. Only the matches you save become part of your policy.
+
+## Browser connectivity
+
+If a browser reuses a temporary address from an older router version, a page or one of its resources may fail to load. When **Apply DNS update** appears in the top banner, you can use it to migrate the address pool.
+
+Reload affected tabs with **Ctrl+Shift+R**. If an app still has old addresses, fully close and reopen that app. You can leave Chrome's local network permission unchanged. Old addresses in `198.18.0.0/16` and `fc00:726c::/32` are rejected before user rules. The router now reserves `198.19.0.0/16` and `2001:2:0:726c::/64` for temporary addresses. Avoid using these ranges for private networks.
+
+## If a site shows a connection reset
+
+Open **Connection → Connection diagnostics** during a session. The router counts missing temporary addresses, DNS errors, permission errors, resets and timeouts for the whole PC. Compare counts before and after the error. Other programs can affect them, and some failures produce no counter. The active status file holds numbers alongside the usual router status. The app keeps the latest counts in memory until the next session or until you close it. The diagnostic feature never saves error text, hostnames or IP addresses.
+
+If **Stale IPs** rises, fully close and reopen the affected browser to request fresh addresses. A browser can hold an address from a previous router instance. The router refuses an unknown temporary address. A stale address that has already been reused for a different site can also cause errors. Restart the browser when changing VPN apps or clearing the cache.
+
+**Connection → Remember temporary addresses across sessions** lets the engine recover hostnames after a restart. It applies the current rules to each new connection. This option is off on new installations. When enabled, it saves a machine-wide mapping between hostnames and synthetic addresses in **Program Files → RouteLock → Private → mappings-v2.db**. The update keeps the old **mappings.db** separate for rollback. System and Windows administrators can read these files. The databases are separate from the encrypted routes and can reveal sites you used. They stay after a trial ends. Normal DNS result storage is disabled. Local route probes do not use the service database.
+
+To stop storing mappings, turn the option off and apply the change if the router is running. To delete both versions of the mappings, use **Clear address cache** while Happy is off and approve Windows elevation. This leaves browser and system DNS caches alone. Saving a preference or clearing the files never starts a trial.
+
+
+## First connection
+
+1. From the PC itself, test the default route and locate Emergency Unlock. Disconnect any other full-tunnel VPNs. Avoid remote-only administration.
+2. Switch **ON** for persistent protection. The first activation or a change to VPN settings requires Windows approval. The router installs the lockdown rules before it connects. If the connection fails, traffic can remain blocked until the router recovers or you switch off.
+3. If you want a temporary check instead, choose **Connection → Optional 2-minute test** while off. The banner shows the countdown. The test removes temporary filters and returns to ordinary networking after two minutes unless you choose **Stay connected** during the test. Closing the editor leaves the countdown running.
+4. Verify browsing, DNS, IPv6, work sites, Direct exceptions, reboot and recovery with non-sensitive traffic before relying on this setup. A failed VPN route has no automatic fallback to another route or Direct.
+
+## Boundaries and privacy
+
+- This is experimental software. Filter validation in an aborted transaction and mock route tests do not prove leak prevention on your PC. Test changes with non-sensitive traffic first. The filter is intended for ordinary Windows desktop traffic. It can disrupt LAN devices, virtual machines, WSL, other VPNs and forwarded traffic. Hypervisor traffic, other privileged software and kernel drivers are not covered by a tested isolation guarantee.
+- Use Windows system DNS for domain matching. The router returns synthetic answers to A and AAAA questions and maps connections back to hostnames. Custom encrypted DNS, browser DNS caches, embedded proxies and connections made by IP can skip a hostname rule. Disable custom browser Secure DNS if applicable and restart browsers after policy changes. Set IP rules as well for work systems reached directly by address. Hostnames do not imply matching every IP behind a CDN. Other DNS query types may be rejected.
+- The router can use Cloudflare DNS over HTTPS outside the VPN for direct lookups and VPN endpoint names. The router has both Cloudflare addresses available for connection failures. No Windows DNS setting changes are needed. VLESS sends matched domain names through the chosen route. WireGuard name resolution uses the first DNS IP in the route via that endpoint, or 1.1.1.1 through it if omitted. Restrictive AllowedIPs may make external DNS unreachable. Supply an appropriate internal resolver for private names.
+- Local routes, including subscription URLs, are encrypted with Windows DPAPI for the signed-in user. The activated service config is encrypted for the machine in an administrator-only directory. The working engine receives its settings through a pipe. Protect copied links and clipboard history. No personal keys are bundled in the source or installation package.
+
+## Engine versions and notices
+
+Happy bundles the country and region flags from [Twemoji 17.0.3](https://github.com/jdecked/twemoji/tree/v17.0.3/assets/72x72) by Twitter and the Twemoji contributors under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). These images are included unchanged and work offline.
+
+The routing engine is the standalone sing-box v1.14.9 Windows x64 executable from the [upstream release](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9). [Corresponding upstream source](https://github.com/SagerNet/sing-box/tree/v1.14.9) and the [GNU GPL](https://www.gnu.org/licenses/gpl-3.0.html) are available online. The release license notice is included in the app folder. The engine is invoked as a separate process.
+
+The original release ZIP had SHA-256 51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1. Happy checks its engine and native helper against pinned hashes. The custom Happy binaries are locally built and unsigned.
+
+The compatibility engine is the unmodified Windows x64 executable from the [Xray-core v26.10.31 release](https://github.com/XTLS/Xray-core/releases/tag/v26.10.31). Its [source code](https://github.com/XTLS/Xray-core/tree/v26.10.31) is available under the Mozilla Public License 2.0. See LICENSE-Xray.txt in the app folder. The Windows ZIP SHA-256 was 2e04a9995a6f2ad1b28c0bb25c708ecb2695e43a1c9c7889c4b6ac2b48cf7a6a. The Xray executable SHA-256 is d5b558191cccb1e92a5772b68b8cab67717b26f634b0f15153215f65ae982a7e.

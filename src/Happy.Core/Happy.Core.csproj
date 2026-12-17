@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+    <InternalsVisibleTo Include="Happy.Windows" />
+    <InternalsVisibleTo Include="Happy" />
+    <InternalsVisibleTo Include="Happy.Tests" />
+  </ItemGroup>
+</Project>

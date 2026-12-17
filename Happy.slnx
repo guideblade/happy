@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Happy.Core/Happy.Core.csproj" />
+    <Project Path="src/Happy.Desktop/Happy.Desktop.csproj" />
+    <Project Path="src/Happy.Windows/Happy.Windows.csproj" />
+    <Project Path="src/RuleHost/RuleHost.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Happy.Tests/Happy.Tests.csproj" />
+  </Folder>
+</Solution>

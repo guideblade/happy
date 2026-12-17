@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>Happy</AssemblyName>
+    <RootNamespace>Happy.Desktop</RootNamespace>
+    <ApplicationIcon>Branding/Happy.ico</ApplicationIcon>
+    <Description>Happy VPN and routing rules</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Sublevel/Level.gz" LogicalName="Sublevel.Level.gz" />
+    <EmbeddedResource Include="Russian.json" LogicalName="Happy.Russian.json" />
+    <InternalsVisibleTo Include="Happy.Tests" />
+    <Resource Include="Fonts/*.ttf;Fonts/*-OFL.txt;Flags/NOTICE.txt" />
+    <EmbeddedResource Include="Flags/*.png" LogicalName="Happy.Flags.%(Filename).png" WithCulture="false" />
+    <ProjectReference Include="../Happy.Core/Happy.Core.csproj" />
+    <ProjectReference Include="../Happy.Windows/Happy.Windows.csproj" />
+  </ItemGroup>
+</Project>

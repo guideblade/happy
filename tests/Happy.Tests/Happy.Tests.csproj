@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Happy.Core/Happy.Core.csproj" />
+    <ProjectReference Include="../../src/Happy.Desktop/Happy.Desktop.csproj" />
+    <ProjectReference Include="../../src/Happy.Windows/Happy.Windows.csproj" />
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+  </ItemGroup>
+</Project>

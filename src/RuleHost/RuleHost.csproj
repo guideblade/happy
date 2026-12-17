@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+    <!-- Keep the privileged worker independent of the editor and subscription code. -->
+    <Compile Include="../Happy.Core/Routing/Rule.cs" Link="Routing/Rule.cs" />
+    <Compile Include="../Happy.Core/Routing/RuleUpdate.cs" Link="Routing/RuleUpdate.cs" />
+  </ItemGroup>
+</Project>

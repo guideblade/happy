@@ -1,0 +1,6 @@
+BasedOnStyle: Microsoft
+ColumnLimit: 110
+IndentWidth: 4
+SortIncludes: Never
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
