@@ -564,7 +564,7 @@ public partial class Shell
             var current = feed.Selected(payload);
             var server = current ?? feed.RoutingBaseline?.Selected(payload);
             var servers = NavigationButton(Tr("Servers"), () => ChooseServer(key));
-            var count = current == null ? Tr("Review servers") : ServerCount(feed.Nodes.Count);
+            var count = ServerCount(feed.Nodes.Count);
             servers.Content = Line(
                 new TextBlock { Text = count, Margin = new Thickness(0, 0, 10, 0) },
                 Glyph(Arrow, 11, Paint("AccentIcon"))
@@ -577,7 +577,7 @@ public partial class Shell
             );
             var text = Info(
                 server?.Name ?? Tr("Server outside current list"),
-                SubscriptionStatus(feed)
+                SubscriptionStatus(feed, current == null)
             );
             var serverName = (TextBlock)text.Children[0];
             serverName.FontSize = 14;

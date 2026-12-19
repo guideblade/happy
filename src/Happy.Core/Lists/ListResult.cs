@@ -1,7 +1,7 @@
 namespace Happy.Core;
 
-// The inbox is not part of the policy. Even a successful background check cannot
-// change a rule, route, router revision or the account's approval scope.
+// Checks stay in the inbox until the user approves them or the individual
+// list has standing approval. Neither path commands the running router.
 internal sealed record ListResult(
     string Previous,
     DateTime Checked,
@@ -22,6 +22,14 @@ internal sealed record ListResult(
         );
 
     public bool Matches(DomainList list) => Previous == list.Hash;
+
+    public bool CanAcceptAutomatically(DomainList list) =>
+        list.TrustUpdates
+        && list.Enabled
+        && list.Source != ""
+        && Changes != null
+        && SkippedHash == null
+        && Matches(list);
 
     public static bool Due(DomainList list, ListResult? result, DateTime now)
     {

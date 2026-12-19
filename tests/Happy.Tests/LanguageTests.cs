@@ -190,6 +190,16 @@ internal static partial class Tests
             );
             CheckWebLinks();
             CheckSubscriptionSummary();
+            Expect(
+                Words.Tr("What’s new?") == "Что нового?"
+                    && Words.Tr("Update history") == "История обновлений"
+                    && Words.Tr("Don’t show again") == "Больше не показывать"
+                    && ReleaseNotes
+                        .History.SelectMany(note => note.Changes)
+                        .All(text => Words.Tr(text) != text),
+                "all release notes are available in Russian"
+            );
+            Expect(Words.ServerCount(56) == "56 серверов", "Russian catalog count");
             toggle.UpdateLayout();
             Expect(
                 Equals(toggle.ToolTip, "Включить")

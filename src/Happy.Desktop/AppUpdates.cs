@@ -40,14 +40,17 @@ internal static class AppUpdates
         }
     }
 
-    internal static void Save(string folder, UpdateMode mode)
+    internal static void Save(string folder, UpdateMode mode) =>
+        SaveSetting(folder, "mode.txt", mode.ToString());
+
+    internal static void SaveSetting(string folder, string name, string value)
     {
         Directory.CreateDirectory(folder);
         string temp = Path.Combine(folder, Path.GetRandomFileName());
         try
         {
-            File.WriteAllText(temp, mode.ToString());
-            File.Move(temp, Path.Combine(folder, "mode.txt"), true);
+            File.WriteAllText(temp, value);
+            File.Move(temp, Path.Combine(folder, name), true);
         }
         finally
         {

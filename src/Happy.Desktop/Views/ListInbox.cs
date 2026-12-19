@@ -14,18 +14,13 @@ public partial class Shell
 
     void StartSubscriptions()
     {
-        inbox = ListInbox.Load();
         var feedClock = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
         feedClock.Tick += (_, _) => RefreshDueFeeds();
         listClock.Tick += (_, _) => CheckDaily();
-        Loaded += (_, _) =>
-        {
-            RenderRules();
-            listClock.Start();
-            feedClock.Start();
-            RefreshDueFeeds();
-            CheckDaily();
-        };
+        listClock.Start();
+        feedClock.Start();
+        RefreshDueFeeds();
+        CheckDaily();
         Closed += (_, _) =>
         {
             feedClock.Stop();
@@ -65,7 +60,8 @@ public partial class Shell
         if (list.Source == "")
             return Tr("Local snapshot");
         var when = Latest(list)?.Checked ?? list.Fetched;
-        return (
+        return (list.TrustUpdates ? Tr("Trusted") + " · " : "")
+            + (
                 !list.Enabled ? Tr("Checks paused")
                 : list.Daily ? Tr("Daily")
                 : Tr("Manual")
@@ -106,7 +102,7 @@ public partial class Shell
 
     async void CheckDaily()
     {
-        if (scanning || busy || !IsVisible)
+        if (scanning || busy || exiting || OwnedWindows.Count > 0)
             return;
         scanning = true;
         try
@@ -143,15 +139,36 @@ public partial class Shell
                 JsonSerializer.SerializeToUtf8Bytes(list)
             )!;
             await DomainSources.Fetch(next, listStop.Token);
+            var currentList = policy.Lists.FirstOrDefault(l => l.Id == list.Id);
             if (
                 listStop.IsCancellationRequested
-                || !policy.Lists.Any(l => l.Id == list.Id && l.Hash == list.Hash)
+                || currentList == null
+                || currentList.Hash != list.Hash
+                || currentList.Source != list.Source
+                || (!manual && (!currentList.Enabled || !currentList.Daily))
             )
                 return;
             failed.Remove(list.Id);
             var result = ListResult.Compare(list, next, DateTime.UtcNow);
             if (!manual && Latest(list)?.SkippedHash == next.Hash)
                 result = result with { Changes = null, SkippedHash = next.Hash };
+            if (result.CanAcceptAutomatically(currentList))
+            {
+                // Don't replace a policy while an editor or connection action is
+                // using it. Leave a due check due so the timer can try again.
+                if (busy || OwnedWindows.Count > 0)
+                    return;
+                Change(
+                    q =>
+                    {
+                        int index = q.Lists.FindIndex(l => l.Id == list.Id);
+                        q.Lists[index] = result.Approved(q.Lists[index]);
+                    },
+                    background: !manual
+                );
+                SaveInbox();
+                return;
+            }
             inbox[list.Id] = result;
             SaveInbox();
             if (manual && result.Changes == null)

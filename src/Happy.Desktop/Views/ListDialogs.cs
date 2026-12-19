@@ -286,6 +286,28 @@ public partial class Shell
 
     void ManageList(DomainList list) => ListForm(list, false);
 
+    CheckBox TrustOption(StackPanel box, DomainList list)
+    {
+        var trust = new CheckBox
+        {
+            Content = Tr("Trust future updates to this list"),
+            IsChecked = list.TrustUpdates,
+            Margin = new Thickness(0, 9, 0, 0),
+        };
+        if (list.Source != "")
+        {
+            box.Children.Add(trust);
+            var hint = Note(
+                Tr(
+                    "Save changes without review. They take effect when you choose Apply changes or connect again."
+                )
+            );
+            hint.Margin = new Thickness(32, 4, 0, 0);
+            box.Children.Add(hint);
+        }
+        return trust;
+    }
+
     void ListForm(DomainList list, bool create)
     {
         var pack = BlockPack.Find(list.Pack);
@@ -331,7 +353,7 @@ public partial class Shell
         box.Children.Add(enabled);
         var daily = new CheckBox
         {
-            Content = Tr("Check daily while Happy is open"),
+            Content = Tr("Check daily, including in the tray"),
             IsChecked = list.Daily,
             Margin = new Thickness(0, 9, 0, 0),
         };
@@ -339,6 +361,7 @@ public partial class Shell
         {
             box.Children.Add(daily);
         }
+        var trust = TrustOption(box, list);
         var copy = JsonSerializer.Deserialize<Policy>(policy.Serialize())!;
         if (create)
             copy.Lists.Add(
@@ -436,6 +459,7 @@ public partial class Shell
                         throw new Exception(Tr("The list was left unchanged."));
                     updated.Enabled = enabled.IsChecked == true;
                     updated.Daily = daily.IsChecked == true;
+                    updated.TrustUpdates = trust.IsChecked == true;
                     if (create)
                     {
                         if (
@@ -500,6 +524,7 @@ public partial class Shell
                 .Concat(removed.Select(s => "−   " + DomainEntry(s))),
             240
         );
+        var trust = TrustOption(box, list);
         var dismiss = Btn(Tr("Skip this update"), () =>
         {
             inbox[list.Id] = change with { Changes = null, SkippedHash = change.Hash };
@@ -521,6 +546,7 @@ public partial class Shell
                 {
                     int i = q.Lists.FindIndex(l => l.Id == list.Id);
                     q.Lists[i] = change.Approved(q.Lists[i]);
+                    q.Lists[i].TrustUpdates = trust.IsChecked == true;
                 });
                 SaveInbox();
             },

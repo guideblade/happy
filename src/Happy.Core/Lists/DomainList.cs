@@ -11,6 +11,7 @@ public sealed class DomainList
     public bool IsBlocking => Pack != "";
     public bool Enabled { get; set; } = true;
     public bool Daily { get; set; } = true;
+    public bool TrustUpdates { get; set; }
     public string Source { get; set; } = "";
     public string[] Tags { get; set; } = [];
     public string[] Literal { get; set; } = [];

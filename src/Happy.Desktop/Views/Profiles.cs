@@ -162,7 +162,7 @@ public partial class Shell
             new TextBlock
             {
                 Text = Tr(
-                    "Paste your provider’s HTTPS subscription link. Happy encrypts the link and server list on this PC."
+                    "Happy encrypts the link and server list on this PC. New subscriptions refresh on the provider’s schedule or once a day. You can change this in Edit."
                 ),
                 Style = (Style)FindResource("Fine"),
                 Margin = new Thickness(0, 12, 0, 0),
@@ -216,19 +216,8 @@ public partial class Shell
             var fresh = await Task.Run(() => loaded.RefreshCatalog(old, policy.Profiles[k]));
             busy = false;
             Change(q => q.Feeds[k] = fresh);
-            if (fresh.Selected(policy.Profiles[k]) == null)
-            {
-                Motion.Dismiss(MessageBoxBar);
-                ServerPicker(fresh, k, RouteLabel(policy, k));
-                return;
-            }
-            Say(
-                Ru
-                    ? $"Серверов обновлено: {fresh.Nodes.Count}. Выбранный сервер не изменился."
-                    : Tr("Updated ")
-                        + fresh.Nodes.Count
-                        + " servers. The selected server is unchanged."
-            );
+            nextAttempt.Remove(k);
+            ShowRefreshResult(fresh, policy.Profiles[k]);
         }
         catch (Exception ex)
         {
@@ -246,6 +235,17 @@ public partial class Shell
         }
     }
 
+    void ShowRefreshResult(Subscription feed, string payload)
+    {
+        Say(
+            feed.Selected(payload) == null
+                ? Tr(
+                    "Server list updated. Happy kept your connection settings. If your VPN works, no action is needed. If you can’t connect, choose a server from the new list."
+                )
+                : Tr("List updated. The selected server is unchanged.")
+        );
+    }
+
     void ChooseServer(string k) => ServerPicker(policy.Feeds[k], k, RouteLabel(policy, k));
 
     void ServerPicker(Subscription feed, string? key, string name)
@@ -253,17 +253,27 @@ public partial class Shell
         var (w, box) = Dialog(Tr("  ·  Servers"), name);
         var current = key == null ? null : feed.Selected(policy.Profiles[key]);
         if (key != null && current == null)
+        {
+            if (feed.RoutingBaseline?.Selected(policy.Profiles[key]) is { } saved)
+            {
+                var label = Note("");
+                label.FontFamily = AppFonts.UserText;
+                label.Foreground = Paint("AccentText");
+                CountryFlags.SetText(label, Tr("Saved server") + "  ·  " + saved.Name);
+                box.Children.Add(label);
+            }
             box.Children.Add(
                 new TextBlock
                 {
                     Text = Tr(
-                        "Your provider changed or removed the saved server. Choose a replacement or keep your current settings."
+                        "No server in the updated list matches your saved settings. If your VPN works, you can close this window. If you can’t connect, choose a server below."
                     ),
                     Style = Theme("Fine"),
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(0, 8, 0, 0),
                 }
             );
+        }
         var search = new TextBox();
         var searchRow = new DockPanel();
         var pingAll = new Button

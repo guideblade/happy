@@ -383,11 +383,11 @@ internal static partial class Tests
                 .TransformToAncestor(host)
                 .TransformBounds(new Rect(frame.RenderSize));
             Expect(
-                bounds.Top == BorderMetrics.RelatedGap
-                    && host.ActualHeight - bounds.Bottom == BorderMetrics.RelatedGap
+                bounds.Top == 4
+                    && host.ActualHeight - bounds.Bottom == 4
                     && bounds.Left == 0
                     && bounds.Width == host.ActualWidth,
-                "dropdown clears the trigger on either side and keeps both edges aligned"
+                "dropdown clears the trigger by four units on either side and keeps both edges aligned"
             );
         }
         var pad = (Border)controls[0].Template.FindName("Pad", controls[0]);

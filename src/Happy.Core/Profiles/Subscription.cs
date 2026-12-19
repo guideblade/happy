@@ -291,15 +291,17 @@ public class Subscription
                 "Windows could not open the saved installation key. No new ID was sent."
             );
         }
-        catch (HttpRequestException ex) when (ex.StatusCode != null)
+        catch (OperationCanceledException)
         {
-            throw new Exception(
-                "The subscription provider returned HTTP " + (int)ex.StatusCode + "."
-            );
+            throw new ProviderNotice("The subscription request timed out.");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ProviderNotice(RequestFailure(ex));
         }
         catch (FormatException)
         {
-            throw new Exception("No supported VLESS servers were found in this subscription.");
+            throw new ProviderNotice("No supported VLESS servers were found in this subscription.");
         }
         catch (InvalidDataException)
         {
@@ -315,6 +317,21 @@ public class Subscription
         }
     }
 
+    // Never display the URL, host or request text from an HTTP exception.
+    internal static string RequestFailure(HttpRequestException error) =>
+        error.StatusCode is { } status
+            ? "The subscription provider returned HTTP " + (int)status + "."
+            : error.HttpRequestError switch
+            {
+                HttpRequestError.NameResolutionError =>
+                    "Windows couldn’t resolve the subscription provider’s address.",
+                HttpRequestError.SecureConnectionError =>
+                    "Couldn’t establish a secure connection to the subscription provider.",
+                HttpRequestError.ConnectionError =>
+                    "Couldn’t reach the subscription provider through the current connection.",
+                _ => "Could not load subscription. Check the URL, provider and connection.",
+            };
+
     internal static async Task<Subscription> Download(
         HttpClient client,
         Uri uri,
@@ -326,7 +343,27 @@ public class Subscription
         int redirects = 0;
         while (redirects < 4)
         {
-            using var msg = await client.GetAsync(uri, cancellation);
+            HttpResponseMessage response;
+            try
+            {
+                response = await client.GetAsync(uri, cancellation);
+            }
+            catch (HttpRequestException ex)
+                when (!retried
+                    && ex.StatusCode == null
+                    && ex.HttpRequestError
+                        is HttpRequestError.NameResolutionError
+                            or HttpRequestError.ConnectionError
+                            or HttpRequestError.ResponseEnded
+                )
+            {
+                // The tunnel or DNS may still be coming up. Retry once, using
+                // the same client, URL and Windows routing policy.
+                retried = true;
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellation);
+                continue;
+            }
+            using var msg = response;
             if (
                 (int)msg.StatusCode >= 300
                 && (int)msg.StatusCode <= 399
@@ -376,7 +413,9 @@ public class Subscription
     internal static Subscription Parse(string raw, HttpResponseHeaders? headers)
     {
         var info = new SubscriptionInfo.Reader(headers);
-        var result = new Subscription { Updated = DateTime.UtcNow };
+        // Older settings omit RefreshHours for manual subscriptions. Only
+        // newly imported feeds should start following the provider schedule.
+        var result = new Subscription { Updated = DateTime.UtcNow, RefreshHours = -1 };
         void Skip(string type)
         {
             result.Skipped++;

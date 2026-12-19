@@ -30,7 +30,20 @@ internal static partial class Tests
         var key = p.Put(null, "Test", payload);
         p.Feeds[key] = feed;
         feed.Updated = now.AddHours(-2);
-        Expect(!feed.Due(now), "subscriptions are manual by default");
+        Expect(
+            feed.RefreshHours == -1 && feed.Due(now.AddHours(22)),
+            "new imports refresh daily by default"
+        );
+        feed.Details = new SubscriptionInfo { IntervalHours = 2 };
+        Expect(feed.Due(now), "new imports follow the provider interval");
+        feed.Details = null;
+        feed.RefreshHours = 0;
+        var manual = JsonSerializer.Deserialize<Policy>(p.Serialize())!.Feeds[key];
+        Expect(
+            !manual.Due(now.AddDays(10))
+                && Subscription.Parse(payload).Refreshed(manual).Interval == 0,
+            "manual and legacy settings stay manual across restarts and downloads"
+        );
         var scope = p.Scope;
         var revision = Engine.Revision(p);
         feed.RefreshHours = 3;

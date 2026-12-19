@@ -12,12 +12,13 @@ public static class BorderMetrics
     // The page owns its outer space, including the end of a scrolling list.
     const double PageInset = 20;
     internal const double RelatedGap = 8;
-    public static Thickness SelectMenuMargin { get; } = new(0, RelatedGap, 0, RelatedGap);
+    public static Thickness SelectMenuMargin { get; } = new(0, ListGap, 0, ListGap);
     internal const double CardGap = 12;
     public static Thickness EditorInset { get; } = new(24, PageInset, 4, 0);
     public static Thickness BannerMargin { get; } = new(0, 0, 20, PageInset);
     public static Thickness NoticeMargin { get; } = new(24, PageInset, 24, PageInset);
-    public static Thickness NoticePadding { get; } = new(RowInset, CardGap, RowInset, CardGap);
+    public static Thickness NoticePadding { get; } =
+        new(RowInset, RelatedGap, RelatedGap, RelatedGap);
 
     // Give selection highlights the same clearance from the frame and the thumb.
     const double ListGap = 4;

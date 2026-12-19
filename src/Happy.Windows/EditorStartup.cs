@@ -14,7 +14,9 @@ internal enum StartupStatus
 internal sealed class EditorStartup(string keyPath, string executable)
 {
     const string ValueName = "Happy";
-    string Command => $"\"{executable}\"";
+    internal const string Argument = "--sign-in";
+    string LegacyCommand => $"\"{executable}\"";
+    string Command => $"{LegacyCommand} {Argument}";
 
     public static EditorStartup Current { get; } =
         new(
@@ -29,7 +31,10 @@ internal sealed class EditorStartup(string keyPath, string executable)
             return StartupStatus.Off;
         return
             entry is string value
-            && value.Equals(Command, StringComparison.OrdinalIgnoreCase)
+            && (
+                value.Equals(Command, StringComparison.OrdinalIgnoreCase)
+                || value.Equals(LegacyCommand, StringComparison.OrdinalIgnoreCase)
+            )
             && key.GetValueKind(ValueName) == RegistryValueKind.String
             ? StartupStatus.On
             : StartupStatus.Conflict;
@@ -73,9 +78,45 @@ internal sealed class EditorStartup(string keyPath, string executable)
         var current = Read(key);
         if (current == StartupStatus.Conflict)
             throw new IOException("The startup name is already in use.");
-        if (enabled && current == StartupStatus.Off)
+        if (
+            enabled
+            && (
+                current == StartupStatus.Off
+                || string.Equals(
+                    key.GetValue(ValueName) as string,
+                    LegacyCommand,
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+        )
             key.SetValue(ValueName, Command, RegistryValueKind.String);
         else if (!enabled && current == StartupStatus.On)
             key.DeleteValue(ValueName);
+    }
+
+    // Also cover upgrades made without Setup. Never enable an absent entry.
+    internal void Upgrade()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(keyPath, writable: true);
+            if (
+                key != null
+                && Read(key) == StartupStatus.On
+                && Command.Length <= 260
+                && string.Equals(
+                    key.GetValue(ValueName) as string,
+                    LegacyCommand,
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+                key.SetValue(ValueName, Command, RegistryValueKind.String);
+        }
+        catch (Exception e)
+            when (e
+                    is IOException
+                        or UnauthorizedAccessException
+                        or System.Security.SecurityException
+            ) { }
     }
 }

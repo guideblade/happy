@@ -214,7 +214,32 @@ internal static partial class Tests
             policy.Id == id && policy.Lookup("", "proposal.test") == "Block",
             "checks cannot change routing"
         );
+        Expect(!diff.CanAcceptAutomatically(list), "list trust requires explicit opt-in");
+        list.TrustUpdates = true;
+        var saved = JsonSerializer.Deserialize<Policy>(policy.Serialize())!;
+        var optedIn = saved.Lists[0];
+        Expect(
+            diff.CanAcceptAutomatically(optedIn)
+                && !saved.Lists[1].TrustUpdates
+                && saved.Id == id
+                && saved.Scope == scope,
+            "per-list trust survives restart without changing rules or permission scope"
+        );
+        Expect(
+            !(diff with { SkippedHash = diff.Hash }).CanAcceptAutomatically(optedIn)
+                && !ListResult.Compare(optedIn, optedIn, now).CanAcceptAutomatically(optedIn),
+            "skipped and unchanged updates stay out of the policy"
+        );
+        optedIn.Enabled = false;
+        Expect(!diff.CanAcceptAutomatically(optedIn), "disabled lists never accept automatically");
+        optedIn.Enabled = true;
+        optedIn.Source = "";
+        Expect(!diff.CanAcceptAutomatically(optedIn), "a snapshot cannot trust a download");
         policy.Lists[0] = diff.Approved(list);
+        Expect(
+            !diff.CanAcceptAutomatically(policy.Lists[0]) && policy.Lists[0].TrustUpdates,
+            "trust survives acceptance but a stale update is rejected"
+        );
         Expect(
             policy.Lookup("", "proposal.test") == "Direct"
                 && policy.Lookup("", "cdn.test") == "Block",

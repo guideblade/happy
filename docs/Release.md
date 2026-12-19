@@ -16,10 +16,10 @@ The hosted installer test verifies that a failed snapshot leaves the previous ed
 Use a Windows x64 machine with the [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0), PowerShell 7.2 or later and the Visual Studio x64 C++ build tools and Windows SDK. Run from the root.
 
 ```powershell
-./scripts/Release.ps1 -Tag v1.0.0 -TestIsolated
+./scripts/Release.ps1 -Tag v1.0.1 -TestIsolated
 ```
 
-The script checks the version, downloads the exact engine archives and signed setup dependencies, compiles the native helpers and editor, runs the test suite and produces `artifacts/builds/<build>/release/Happy-Setup-1.0.0-x64.exe`. The test switch also compiles a disposable version that installs files and shortcuts in the build directory, skips Windows app registration, tests a second installation, then uninstalls. The hosted Windows job exercises the actual release executable in a fresh runner.
+The script checks the version, downloads the exact engine archives and signed setup dependencies, compiles the native helpers and editor, runs the test suite and produces `artifacts/builds/<build>/release/Happy-Setup-1.0.1-x64.exe`. The test switch also compiles a disposable version that installs files and shortcuts in the build directory, skips Windows app registration, tests a second installation, then uninstalls. The hosted Windows job exercises the actual release executable in a fresh runner.
 
 For an offline build use `-ArchiveDirectory` with the four original downloads from [Get-Engines.ps1](../scripts/Get-Engines.ps1) and [Get-SetupTools.ps1](../scripts/Get-SetupTools.ps1). Keep their filenames. Only the original signed Microsoft runtime package enters the installer. The compiler is extracted in portable mode under `artifacts/tools`.
 
@@ -31,10 +31,10 @@ Review the previous build's Guard.exe and Switch.exe SHA-256 values in the Windo
 
 ## Release checklist
 
-1. Set the three-part version in [Directory.Build.props](../Directory.Build.props). Update the download example and review the bundled engine notices, source links, runtime patch version, hashes and signatures.
+1. Set the three-part version in [Directory.Build.props](../Directory.Build.props). Prepend a block in [ReleaseNotes.cs](../src/Happy.Desktop/ReleaseNotes.cs) and translate it in [Russian.json](../src/Happy.Desktop/Russian.json). Keep previous releases for users who skip versions. Update the download example and review the bundled engine notices, source links, runtime patch version, hashes and signatures.
 2. Verify a clean install on Windows without the .NET 10 Desktop Runtime. Check English and Russian, shortcuts, first route, cancellation of elevation, repair and removal. In a disposable VM, verify the optional trial, reconnect after reboot and emergency unlock. Hosted tests use loopback networking and never enable the router.
-3. Select the reviewed commit and create the matching tag (for example `v1.0.0`). A lightweight tag or a manual run on the tag creates a draft. To publish immediately after successful checks, push an annotated tag whose entire message is `Publish Happy 1.0.0`, substituting the exact project version. Keep announced release tags fixed.
-4. Open **Releases** and verify that the only uploaded asset is the installer. Compare the hash in the notes with `Get-FileHash .\Happy-Setup-1.0.0-x64.exe` on the downloaded asset. A separate local rebuild can differ. GitHub supplies its own source links.
+3. Select the reviewed commit and create the matching tag (for example `v1.0.1`). A lightweight tag or a manual run on the tag creates a draft. To publish immediately after successful checks, push an annotated tag whose entire message is `Publish Happy 1.0.1`, substituting the exact project version. Keep announced release tags fixed.
+4. Open **Releases** and verify that the only uploaded asset is the installer. Compare the hash in the notes with `Get-FileHash .\Happy-Setup-1.0.1-x64.exe` on the downloaded asset. A separate local rebuild can differ. GitHub supplies its own source links.
 5. For a draft, finish the release notes and publish after review. The installer is unsigned. An ordinary duplicate release fails.
 
 During pre-launch review only, an explicitly approved replacement uses the annotated tag message `Replace Happy 1.0.0 <sha256>`. Supply the current installer's lowercase SHA-256. The workflow checks this digest, verifies the new upload before changing the download link, and updates the release notes. Anyone who already downloaded the previous file will have a different checksum. Once the release is announced, use a new version for each change.

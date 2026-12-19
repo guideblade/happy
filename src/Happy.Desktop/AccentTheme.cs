@@ -6,7 +6,7 @@ namespace Happy.Desktop;
 
 public sealed class AccentTheme : INotifyPropertyChanged
 {
-    public static readonly Color Default = Color.FromRgb(0x25, 0xB7, 0xF5);
+    public static readonly Color Default = Color.FromRgb(0xFF, 0xBC, 0x26);
     public static AccentTheme Current { get; } = new();
     public event PropertyChangedEventHandler? PropertyChanged;
 

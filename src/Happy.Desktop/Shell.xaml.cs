@@ -64,6 +64,7 @@ public partial class Shell : Window
     public Shell()
     {
         policy = PolicyStore.Load();
+        inbox = ListInbox.Load();
         controls = Machine.ControlsEnabled();
         AccentTheme.Current.SetAccent(AccentPreference.Local.Load());
         InitializeComponent();
@@ -100,7 +101,6 @@ public partial class Shell : Window
         Deactivated += (_, _) => refreshOnReturn = true;
         clock.Tick += RefreshStatus;
         clock.Start();
-        StartSubscriptions();
         // Warm the initial, collapsed headers after the first frame. Later
         // subscription checks only mark hidden rows dirty.
         Dispatcher.InvokeAsync(

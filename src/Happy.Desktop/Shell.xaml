@@ -47,8 +47,10 @@
     <DockPanel x:Name="EditorPane" Grid.Column="1">
       <local:SmoothBorder x:Name="MessageBoxBar" Visibility="Collapsed" DockPanel.Dock="Bottom" Margin="{x:Static local:BorderMetrics.NoticeMargin}" Background="#222225" CornerRadius="18" Padding="{x:Static local:BorderMetrics.NoticePadding}">
         <DockPanel>
-          <Button Click="Dismiss" DockPanel.Dock="Right" Content="×" FontSize="17" Style="{StaticResource NavigationFlat}" Padding="6,0" Margin="10,0,-7,0" MinHeight="20" ToolTip="{local:Ui 'Dismiss'}" AutomationProperties.Name="{local:Ui 'Dismiss'}" />
-          <TextBlock x:Name="Notice" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="13" />
+          <Button Click="Dismiss" DockPanel.Dock="Right" Style="{StaticResource NavigationFlat}" Width="32" Height="32" VerticalAlignment="Center" HorizontalContentAlignment="Center" Padding="0" Margin="8,0,0,0" ToolTip="{local:Ui 'Dismiss'}" AutomationProperties.Name="{local:Ui 'Dismiss'}">
+            <Path Width="12" Height="12" Data="M1,1 L11,11 M11,1 L1,11" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+          </Button>
+          <TextBlock x:Name="Notice" VerticalAlignment="Center" Margin="0,4,0,4" TextWrapping="Wrap" FontSize="13" />
         </DockPanel>
       </local:SmoothBorder>
       <DockPanel Margin="{x:Static local:BorderMetrics.EditorInset}">
@@ -266,7 +268,7 @@
                         <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Startup'}" />
                       </StackPanel>
                       <StackPanel Grid.Column="1">
-                        <CheckBox x:Name="OpenAtSignIn" Click="ToggleStartup" Content="{local:Ui 'Open Happy when I sign in'}" FontWeight="SemiBold" HorizontalAlignment="Left" />
+                        <CheckBox x:Name="OpenAtSignIn" Click="ToggleStartup" Content="{local:Ui 'Start Happy in the tray when I sign in'}" FontWeight="SemiBold" HorizontalAlignment="Left" />
                         <TextBlock x:Name="StartupHint" Style="{StaticResource Fine}" Margin="0,6,0,0" />
                       </StackPanel>
                     </Grid>
@@ -296,9 +298,12 @@
                       <ColumnDefinition Width="180" />
                       <ColumnDefinition />
                     </Grid.ColumnDefinitions>
-                    <StackPanel Style="{StaticResource SettingsHeading}">
-                      <Path Data="M12 2V15M6 9L12 15L18 9M3 15V20Q3 22 5 22H19Q21 22 21 20V15" Stroke="{StaticResource AccentIcon}" Style="{StaticResource Glyph}" Width="16" Height="16" Margin="0,0,9,0" />
-                      <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Updates'}" />
+                    <StackPanel>
+                      <StackPanel Style="{StaticResource SettingsHeading}">
+                        <Path Data="M12 2V15M6 9L12 15L18 9M3 15V20Q3 22 5 22H19Q21 22 21 20V15" Stroke="{StaticResource AccentIcon}" Style="{StaticResource Glyph}" Width="16" Height="16" Margin="0,0,9,0" />
+                        <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Updates'}" />
+                      </StackPanel>
+                      <Button Content="{local:Ui 'Update history'}" Style="{StaticResource NavigationFlat}" Foreground="{StaticResource AccentText}" Click="OpenReleaseHistory" HorizontalAlignment="Left" Margin="16,4,0,0" />
                     </StackPanel>
                     <StackPanel Grid.Column="1">
                       <DockPanel>

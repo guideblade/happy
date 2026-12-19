@@ -27,7 +27,7 @@ Happy has a desktop editor, a Windows controller, a service, and a restricted ru
 - Direct access is explicit. A failed VPN route has no automatic Direct fallback.
 - Device registration requires confirmation. The provider identifier is derived for that provider alone.
 - App discovery suggests candidates. The user chooses each executable included in an exception.
-- List refreshes write to a separate encrypted inbox. Only approval changes the saved policy.
+- List refreshes wait in a separate encrypted inbox unless the user trusts that list. Trusted downloads pass the same policy validation and backup as a manual approval. Only an explicit apply or connection action changes live routing.
 - The privileged rule worker links only the rule and update source files. Keep subscription fetching, WPF and profile parsing outside it.
 - Windows service names, adapter names, protected paths, the device derivation context and named pipes retain the legacy RouteLock identifier. Changing these requires a migration.
 - The build computes native and worker hashes locally. Rebuild with `scripts/Build.ps1` after changing a privileged component.

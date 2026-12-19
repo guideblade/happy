@@ -15,16 +15,12 @@ public partial class Shell
     internal void EnableTray(bool startHidden = false)
     {
         Application.Current.SessionEnding += (_, _) => exiting = true;
-        SourceInitialized += (_, _) =>
-        {
-            var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)!;
-            tray = new TrayIcon(source);
-            tray.Open += RestoreEditor;
-            tray.Menu += OpenMenu;
-        };
-        Loaded += LoadSession;
-        if (startHidden)
-            ContentRendered += HideAfterUpdate;
+        // Create the message target without showing or activating the editor.
+        // A tray-only launch may run for days before WPF raises Loaded.
+        var handle = new WindowInteropHelper(this).EnsureHandle();
+        tray = new TrayIcon(HwndSource.FromHwnd(handle)!);
+        tray.Open += RestoreEditor;
+        tray.Menu += OpenMenu;
         Closing += (_, e) =>
         {
             if (exiting)
@@ -46,18 +42,14 @@ public partial class Shell
             session?.Observe(lastMode, DateTimeOffset.UtcNow, Environment.TickCount64);
             session?.Flush();
         };
+        LoadSession();
+        StartSubscriptions();
+        if (!startHidden || !tray.Available)
+            Show();
     }
 
-    void HideAfterUpdate(object? sender, EventArgs e)
+    async void LoadSession()
     {
-        ContentRendered -= HideAfterUpdate;
-        if (tray is { Available: true })
-            Hide();
-    }
-
-    async void LoadSession(object sender, RoutedEventArgs e)
-    {
-        Loaded -= LoadSession;
         var loaded = await Task.Run(SessionTime.Open);
         if (exiting)
             return;

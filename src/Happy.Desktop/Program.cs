@@ -12,6 +12,7 @@ static class Program
             try
             {
                 UserBackups.Capture(PolicyStore.Home, update: true);
+                ReleaseNotes.RememberPreviousInstall();
                 return 0;
             }
             catch
@@ -142,9 +143,11 @@ static class Program
                 + System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value,
             out bool first
         );
+        bool startHidden = args is [EditorStartup.Argument] or ["--updated-in-tray"];
         if (!first)
         {
-            wake.Set();
+            if (!startHidden)
+                wake.Set();
             return 0;
         }
         var app = new Application();
@@ -153,9 +156,13 @@ static class Program
         try
         {
             UiLanguage.Current.Load();
+            EditorStartup.Current.Upgrade();
             var shell = new Shell();
-            shell.EnableTray(args is ["--updated-in-tray"]);
-            shell.StartAppUpdates();
+            app.Startup += (_, _) =>
+            {
+                shell.StartAppUpdates();
+                shell.EnableTray(startHidden);
+            };
             var activation = ThreadPool.RegisterWaitForSingleObject(
                 wake,
                 (_, _) => shell.Dispatcher.InvokeAsync(shell.RestoreEditor),
@@ -165,7 +172,7 @@ static class Program
             );
             try
             {
-                return app.Run(shell);
+                return app.Run();
             }
             finally
             {

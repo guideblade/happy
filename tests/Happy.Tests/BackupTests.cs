@@ -101,6 +101,7 @@ internal static partial class Tests
             Expect(!Directory.Exists(backups), "first install leaves no empty backup");
             Directory.CreateDirectory(Path.Combine(home, "Updates"));
             File.WriteAllText(Path.Combine(home, "Updates", "mode.txt"), "Check");
+            File.WriteAllText(Path.Combine(home, "Updates", "hide-release-notes.txt"), "True");
             File.WriteAllText(Path.Combine(home, "Updates", "installer.exe"), "ignored");
             File.WriteAllText(Path.Combine(home, "other.txt"), "ignored");
             File.WriteAllText(Path.Combine(home, "accent.txt"), "#25B7F5");
@@ -119,7 +120,9 @@ internal static partial class Tests
             );
             Expect(
                 File.ReadAllText(Path.Combine(first, "Updates", "mode.txt")) == "Check"
-                    && Directory.GetFiles(first, "*", SearchOption.AllDirectories).Length == 3,
+                    && File.ReadAllText(Path.Combine(first, "Updates", "hide-release-notes.txt"))
+                        == "True"
+                    && Directory.GetFiles(first, "*", SearchOption.AllDirectories).Length == 4,
                 "only user settings are included"
             );
             Expect(

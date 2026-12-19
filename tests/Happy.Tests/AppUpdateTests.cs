@@ -4,6 +4,99 @@ namespace Happy.Tests;
 
 internal static partial class Tests
 {
+    static void TestReleaseNotes()
+    {
+        Expect(
+            ReleaseNotes.History.First().Version == AppUpdates.Current
+                && ReleaseNotes.History.Select(n => n.Version).Distinct().Count()
+                    == ReleaseNotes.History.Length
+                && ReleaseNotes.History.All(n => n.Changes.Length > 0),
+            "each update has one release note, newest version first"
+        );
+        var firstUpdate = new Version(1, 0, 1);
+        Expect(
+            ReleaseNotes.History.Last().Version == firstUpdate
+                && ReleaseNotes.Since(new Version(1, 0, 0), firstUpdate).Single().Version
+                    == firstUpdate,
+            "history starts with the first update and shows it on upgrade from 1.0.0"
+        );
+        ReleaseNote[] history = Enumerable
+            .Range(2, 11)
+            .Select(i => new ReleaseNote(new Version(1, i, 0), "Sample"))
+            .ToArray();
+        var previous = new Version(1, 3, 0);
+        var current = new Version(1, 11, 0);
+        var missed = ReleaseNotes.Since(previous, current, history);
+        Expect(
+            missed.Select(n => n.Version.Minor).SequenceEqual([11, 10, 9, 8, 7, 6, 5, 4]),
+            "seven skipped releases and the installed release, newest first, no future entries"
+        );
+        Expect(
+            ReleaseNotes.Since(new Version(1, 10, 0), current, history).Single().Version == current
+                && ReleaseNotes.Since(current, current, history).Length == 0
+                && ReleaseNotes.Since(current, previous, history).Length == 0,
+            "one block per upgrade, no duplicate on repair or downgrade"
+        );
+        var folder = Directory.CreateTempSubdirectory("Happy notes ");
+        try
+        {
+            var path = folder.FullName;
+            Expect(
+                ReleaseNotes.Seen(path) == null
+                    && ReleaseNotes.Pending(path, firstUpdate).Length == 0,
+                "fresh install has no prior history"
+            );
+            var initial = new Version(1, 0, 0);
+            Expect(
+                ReleaseNotes.Remember(path, initial)
+                    && ReleaseNotes.Pending(path, firstUpdate).Single().Version == firstUpdate,
+                "show updates by default"
+            );
+            AppUpdates.Save(path, UpdateMode.Download);
+            Expect(
+                ReleaseNotes.SetPopupDisabled(path, true)
+                    && ReleaseNotes.PopupDisabled(path)
+                    && ReleaseNotes.Pending(path, firstUpdate).Length == 0
+                    && ReleaseNotes.Since(initial, firstUpdate).Length == 1
+                    && AppUpdates.Load(path) == UpdateMode.Download,
+                "hide automatic notes without hiding history or changing the update schedule"
+            );
+            Expect(
+                ReleaseNotes.SetPopupDisabled(path, false)
+                    && ReleaseNotes.Pending(path, firstUpdate).Length == 1,
+                "show the next update after opting back in"
+            );
+            Expect(
+                ReleaseNotes.SetPopupDisabled(path, true)
+                    && ReleaseNotes.Remember(path, firstUpdate)
+                    && ReleaseNotes.PopupDisabled(path)
+                    && ReleaseNotes.SetPopupDisabled(path, false)
+                    && !ReleaseNotes.PopupDisabled(path)
+                    && ReleaseNotes.Pending(path, firstUpdate).Length == 0,
+                "re-enabling popups does not replay dismissed versions"
+            );
+            Expect(
+                !ReleaseNotes.SetPopupDisabled(Path.Combine(path, "mode.txt"), true)
+                    && !ReleaseNotes.PopupDisabled(path),
+                "report a failed preference write without changing the saved choice"
+            );
+            Expect(
+                ReleaseNotes.Remember(path, previous) && ReleaseNotes.Seen(path) == previous,
+                "remember previous version across restarts"
+            );
+            Expect(
+                ReleaseNotes.Remember(path, current)
+                    && ReleaseNotes.Remember(path, previous)
+                    && ReleaseNotes.Seen(path) == current,
+                "older editor cannot reset release history"
+            );
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
     static void TestAppUpdates()
     {
         Version current = new(1, 2, 3);

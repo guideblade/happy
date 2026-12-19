@@ -13,6 +13,10 @@ In **Settings → Updates**, select **Check now** or choose a schedule for this 
 
 Only the desktop app restarts during an update. The running VPN service, active routes and lockdown stay in place. To update or repair manually, select **Exit Happy** in the tray and run setup. Setup also works while connected. A replacement installer with the same version number requires a manual update.
 
+After an upgrade, **What’s new?** opens the next time you see the editor. It shows one section for each missed version, newest first. Starting in the tray keeps the notes unread. Select **Don’t show again** to stop these popups. Update checks and downloads continue on your chosen schedule.
+
+Open **Settings → Updates → Update history** to read the full history offline from version 1.0.1 onward. Clear **Don’t show again** there to bring back popups for future updates.
+
 Before removing Happy, switch off the connection and select **Exit Happy** in the tray. Use **Settings → Apps → Installed apps** in Windows to remove the desktop app. Uninstall keeps encrypted settings and the machine service files. To revoke switch and rule permissions, use **Settings → Windows approval** before uninstalling. Other Windows users may still rely on the service.
 
 ### Local data and recovery
@@ -31,7 +35,7 @@ With a mouse, trackpad or hovering pen, the item under the pointer highlights im
 
 Choose **Settings → Language → Русский** to use Happy in Russian. To switch back, choose **Настройки → Язык интерфейса → English**. The language changes immediately and is saved for your Windows account. It leaves saved routes, rules and the active connection untouched.
 
-In **Settings → Accent color**, pick a preset, drag the color and hue controls, or enter six hex digits. Use the arrow keys for fine adjustments and hold Shift for larger steps. Happy saves the color for your Windows account as you go. **Reset to default** restores `#25B7F5`.
+In **Settings → Accent color**, pick a preset, drag the color and hue controls, or enter six hex digits. Use the arrow keys for fine adjustments and hold Shift for larger steps. Happy saves the color for your Windows account as you go. The default is gold (`#FFBC26`). Updates preserve your saved color. **Reset to default** restores gold.
 
 **Settings → About Happy** shows the installed version, build ID when available and Windows architecture. Use **Copy version** to share those details in a bug report. **Licenses** opens the local notices for the bundled engines, driver, fonts and flag artwork.
 
@@ -61,7 +65,7 @@ The switch in the top right controls the entire PC. Turning it on enables lockdo
 
 ### Open Happy at sign-in
 
-Under **Settings → Startup**, select **Open Happy when I sign in** to open the window for your Windows account. Clear it to stop opening the window automatically. If Windows has disabled Happy under **Settings → Apps → Startup**, enable it there too.
+Under **Settings → Startup**, select **Start Happy in the tray when I sign in**. Click the tray icon or launch Happy from Start to open the window. Clear the checkbox to disable automatic startup. If Windows has disabled Happy under **Settings → Apps → Startup**, enable it there too.
 
 The VPN service runs independently. **On** starts protection at boot, **Pause** keeps only Direct exceptions available, and **Off** stays off. Opening or closing the window leaves that choice unchanged.
 
@@ -90,7 +94,7 @@ Applying a different VPN server, adding a route, changing cache preferences, pro
 A **route** is the named VPN that a rule can use. A **subscription** supplies a list of servers for one or more routes. Selecting or testing a server leaves the power switch unchanged.
 
 1. Open **Home → Add route**. The first route becomes your default. You can change it with **Set default** or the route selector in the sidebar.
-2. **Subscription link** imports your provider’s HTTPS server list. **Servers** opens the searchable list. Pick a server and choose **Use server**. This changes every rule that points to that route. **Refresh** fetches new data manually. If the current server cannot be identified, choose a replacement or cancel.
+2. **Subscription link** imports your provider’s HTTPS server list. Select the server count to open the searchable list. Pick a server and choose **Use server**. This changes every rule that points to that route. **Refresh** fetches new data and keeps the selected server.
 3. For two servers from one provider at the same time, pick the second one and check **Use as a separate route**. Give the route a unique name. Each route has its own selection and refresh action.
 4. **Single server** accepts VLESS TCP with REALITY or TLS, WebSocket with TLS, a compatible JSON server, or a standard single-peer WireGuard configuration. A corporate VPN requiring a vendor client, device enrollment or interactive SSO is outside this version's supported formats. Use only routes your organization authorizes.
 5. Click **Ping** to measure the selected server. For VLESS, Happy opens a fresh VPN connection and times an HTTPS GET to `https://www.gstatic.com/generate_204` through it. The test includes tunnel setup and waiting for response headers. It excludes starting the local engine and waiting for a test slot. The site sees the VPN exit address. Happy sends no cookies and follows no redirects. Only the expected HTTP 204 response earns a time. **VPN error** means the tunnel could not be opened. **HTTPS error** means the site check failed. Click the result to retry. WireGuard uses ICMP echo over the current route, which some networks block.
@@ -113,9 +117,13 @@ At the bottom of the sidebar, choose the VPN for apps and sites that match no ru
 
 ### Subscription details
 
-On import or refresh, the route card shows any title, traffic allowance, expiry date, message and suggested refresh interval your provider supplies. Your own route name stays the same. The circle shows the percentage of your allowance remaining, with **∞** for unlimited plans. Hover over it to see usage including uploads and downloads as of the last refresh. Hover over the clock and date to see the local expiry time. Refresh defaults to **Manual only**. In **Home → Edit → Automatic subscription refresh**, choose a fixed interval or **Provider schedule**. Happy uses the suggested interval between one hour and seven days, falling back to 24 hours when no interval is supplied. It checks for overdue updates on launch and every minute while open, including in the tray. Routes with the same subscription and registration setting that are due together share one download.
+On import or refresh, the route card shows any title, traffic allowance, expiry date, message and suggested refresh interval your provider supplies. Your own route name stays the same. The circle shows the percentage of your allowance remaining, with **∞** for unlimited plans. Hover over it to see usage including uploads and downloads as of the last refresh. Hover over the clock and date to see the local expiry time.
 
-Manual and scheduled refreshes update the available servers and provider details. The selected connection stays pinned, even after a restart. If the provider removes that server or changes its connection settings, **Review servers** lets you choose a replacement. The previous settings may stop working if the provider retires them. If device registration needs approval, refresh manually. A failed scheduled check waits 30 minutes before retrying.
+New subscriptions use **Provider schedule**. Happy uses the suggested interval between one hour and seven days, falling back to 24 hours. Existing routes keep their schedule, including **Manual only**. To change it, open **Home → Edit → Automatic subscription refresh**. Happy checks for overdue updates on launch and every minute while running, including in the tray. Routes with the same subscription and registration setting that are due together share one download.
+
+Manual and scheduled refreshes update the available servers and provider details through the current connection. Scheduled requests wait while VPNs are paused or the tunnel is starting. Happy retries a temporary connection or DNS failure once. A failed scheduled check waits 30 minutes before trying again. If device registration needs approval, refresh manually.
+
+The selected connection stays pinned, even after a restart. **Using saved settings** means the provider changed or removed that server. The button always shows the number of servers in the latest list. Select it to review the saved server and choose a replacement if needed. The previous settings may stop working if the provider retires them.
 
 If the provider returns HTTP 503, Happy retries once after a short wait unless the provider requests more than five seconds. A failed refresh leaves the saved list intact.
 
@@ -173,7 +181,9 @@ Personal domain rules cover their whole subtree even when an imported match is m
 
 ### Review updates
 
-Daily checking runs in the desktop app. It checks at launch if due, then roughly every 24 hours while open. The router alone does not download updates. Use the refresh icon to check earlier. A banner inside Happy offers **Review** when entries change. Inspect additions and removals, then **Approve update**, **Skip this update** or cancel. A failed check leaves the previous list in place. The locally encrypted inbox keeps pending changes between sessions.
+Daily checking runs in the desktop app, including in the tray. It checks at launch if due, then roughly every 24 hours. The router alone does not download updates. Use the refresh icon to check earlier. A banner inside Happy offers **Review** when entries change. Inspect additions and removals, then **Approve update**, **Skip this update** or cancel. A failed check leaves the previous list in place. The locally encrypted inbox keeps pending changes between sessions.
+
+Select **Trust future updates to this list** when adding, managing or approving a list to save future changes without review. This applies only to that list. A publisher can add new domains to your chosen route, including Direct. Clear the checkbox in the list settings to require review again. Disabled lists do not accept updates automatically.
 
 Approval saves the subscription locally. Choose **Apply changes** in the top banner to activate all pending edits together, including unrelated personal edits. This briefly interrupts existing connections. Turning protection back on also uses saved settings. **Manage subscription** lets you change the route, switch off daily checks, disable the group or unsubscribe.
 

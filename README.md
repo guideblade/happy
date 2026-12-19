@@ -10,7 +10,7 @@ A Windows desktop app for routing different apps, domains and IP ranges through 
 
 ## Get started
 
-1. Download [Happy Setup for Windows x64](https://github.com/guideblade/happy/releases/latest) and run `Happy-Setup-1.0.0-x64.exe`.
+1. Download [Happy Setup for Windows x64](https://github.com/guideblade/happy/releases/latest) and run `Happy-Setup-1.0.1-x64.exe`.
 2. Start Happy. On **Home**, choose **Add route**.
 
 **Settings → Updates** checks GitHub at startup and daily. Automatic downloads and installation are optional. Your VPN stays connected during editor updates. [Installation and recovery](docs/Guide.md#install-update-or-remove-happy)

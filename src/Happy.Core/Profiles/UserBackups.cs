@@ -18,6 +18,7 @@ internal static class UserBackups
         "accent.txt",
         "usage.json",
         @"Updates\mode.txt",
+        @"Updates\hide-release-notes.txt",
     ];
 
     // The two histories rotate independently. A provider refresh cannot evict

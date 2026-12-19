@@ -128,7 +128,7 @@ public partial class Shell
         return meter;
     }
 
-    FrameworkElement SubscriptionStatus(Subscription feed)
+    FrameworkElement SubscriptionStatus(Subscription feed, bool usingSavedSettings)
     {
         var local = (feed.LastChecked ?? feed.Updated).ToLocalTime();
         var stamp = new TextBlock
@@ -142,6 +142,17 @@ public partial class Shell
         AutomationProperties.SetName(stamp, (string)stamp.ToolTip);
         var status = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
         status.Children.Add(stamp);
+        if (usingSavedSettings)
+            status.Children.Add(
+                new TextBlock
+                {
+                    Text = Tr("Using saved settings"),
+                    Style = Theme("Fine"),
+                    FontSize = 12,
+                    Foreground = Paint("AccentText"),
+                    Margin = new Thickness(12, 0, 0, 0),
+                }
+            );
         if (feed.Interval > 0)
         {
             var period = feed.Interval + (Ru ? " ч" : " h");

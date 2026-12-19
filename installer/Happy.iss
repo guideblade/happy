@@ -244,13 +244,28 @@ begin
     SuppressibleMsgBox(CustomMessage('CloseHappy'), mbError, MB_OK, IDOK);
 end;
 
+procedure CurStepChanged(Step: TSetupStep);
+var
+  Entry, Key, OldCommand: String;
+begin
+#ifndef FixtureDir
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  OldCommand := '"' + ExpandConstant('{app}\Happy.exe') + '"';
+  if (Step = ssPostInstall) and RegQueryStringValue(HKCU, Key, 'Happy', Entry) and
+     (CompareText(Entry, OldCommand) = 0) and (Length(OldCommand + ' --sign-in') <= 260) then
+    RegWriteStringValue(HKCU, Key, 'Happy', OldCommand + ' --sign-in');
+#endif
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
-  Entry: String;
-  Key: String;
+  Entry, Key, OldCommand: String;
 begin
+#ifndef FixtureDir
   Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  OldCommand := '"' + ExpandConstant('{app}\Happy.exe') + '"';
   if (Step = usUninstall) and RegQueryStringValue(HKCU, Key, 'Happy', Entry) and
-     (CompareText(Entry, '"' + ExpandConstant('{app}\Happy.exe') + '"') = 0) then
+     ((CompareText(Entry, OldCommand) = 0) or (CompareText(Entry, OldCommand + ' --sign-in') = 0)) then
     RegDeleteValue(HKCU, Key, 'Happy');
+#endif
 end;

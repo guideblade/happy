@@ -1,0 +1,104 @@
+namespace Happy.Desktop;
+
+internal sealed record ReleaseNote(Version Version, params string[] Changes);
+
+internal static class ReleaseNotes
+{
+    const string SeenFile = "last-seen.txt";
+    const string HideFile = "hide-release-notes.txt";
+
+    // Keep older entries bundled so a skipped release is readable offline.
+    internal static readonly ReleaseNote[] History =
+    [
+        new(
+            new Version(1, 0, 1),
+            "With autostart enabled, Happy now stays in the tray when you sign in to Windows.",
+            "Trust a domain list to save future updates without review.",
+            "New subscriptions refresh on the provider’s schedule or once a day. Fixed a bug that made you choose your server again after refreshing a subscription.",
+            "Added update history.",
+            "Visual updates to the interface."
+        ),
+    ];
+
+    internal static ReleaseNote[] Since(
+        Version seen,
+        Version current,
+        IEnumerable<ReleaseNote>? history = null
+    ) =>
+        (history ?? History)
+            .Where(note => note.Version > seen && note.Version <= current)
+            .OrderByDescending(note => note.Version)
+            .ToArray();
+
+    internal static ReleaseNote[] Pending(string folder, Version current) =>
+        Seen(folder) is { } seen && !PopupDisabled(folder) ? Since(seen, current) : [];
+
+    internal static bool PopupDisabled(string folder) =>
+        bool.TryParse(Read(folder, HideFile), out var disabled) && disabled;
+
+    internal static bool SetPopupDisabled(string folder, bool disabled) =>
+        Save(folder, HideFile, disabled.ToString());
+
+    internal static Version? Seen(string folder) =>
+        Version.TryParse(Read(folder, SeenFile), out var version)
+        && version.Build >= 0
+        && version.Revision == -1
+            ? version
+            : null;
+
+    internal static bool Remember(string folder, Version version) =>
+        (Seen(folder) is { } seen && version <= seen) || Save(folder, SeenFile, version.ToString());
+
+    static string? Read(string folder, string name)
+    {
+        try
+        {
+            return File.ReadAllText(Path.Combine(folder, name));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    static bool Save(string folder, string name, string value)
+    {
+        try
+        {
+            AppUpdates.SaveSetting(folder, name, value);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    // The incoming editor runs from Setup's temporary folder before replacement.
+    // Seed the first upgrade from 1.0, which has no read marker. Never advance an
+    // existing marker when several installs happen before the editor is opened.
+    internal static void RememberPreviousInstall()
+    {
+        var old = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs",
+            "RouteLock",
+            "Happy.dll"
+        );
+        if (!File.Exists(old) || Seen(AppUpdates.Folder) != null)
+            return;
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(old);
+            if (info.ProductName == "Happy" && info.FileVersion != null)
+                Remember(
+                    AppUpdates.Folder,
+                    new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart)
+                );
+        }
+        catch (Exception ex)
+            when (ex
+                    is IOException
+                        or UnauthorizedAccessException
+                        or System.ComponentModel.Win32Exception
+            ) { }
+    }
+}

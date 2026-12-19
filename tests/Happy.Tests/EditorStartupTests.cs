@@ -21,13 +21,22 @@ internal static partial class Tests
             File.WriteAllBytes(exe, []);
             using var key = Registry.CurrentUser.CreateSubKey(path, true, RegistryOptions.Volatile);
             key.SetValue("Other", "unchanged");
+            startup.Upgrade();
+            Expect(startup.Status() == StartupStatus.Off, "upgrade respects disabled startup");
             startup.SetEnabled(true);
             startup.SetEnabled(true);
             Expect(startup.Status() == StartupStatus.On, "startup enabled");
             Expect(
-                key.GetValue("Happy") as string == $"\"{exe}\""
+                key.GetValue("Happy") as string == $"\"{exe}\" --sign-in"
                     && key.GetValueKind("Happy") == RegistryValueKind.String,
-                "quoted editor path with no arguments"
+                "sign-in starts the quoted editor in the tray"
+            );
+            key.SetValue("Happy", $"\"{exe}\"");
+            Expect(startup.Status() == StartupStatus.On, "recognize legacy registration");
+            startup.Upgrade();
+            Expect(
+                key.GetValue("Happy") as string == $"\"{exe}\" --sign-in",
+                "upgrade legacy entry"
             );
             startup.SetEnabled(false);
             startup.SetEnabled(false);
@@ -36,6 +45,7 @@ internal static partial class Tests
 
             string other = $"\"{exe}\" --other";
             key.SetValue("Happy", other);
+            startup.Upgrade();
             Expect(startup.Status() == StartupStatus.Conflict, "startup name conflict");
             Fails<IOException>(() => startup.SetEnabled(true), "no replacing another command");
             Fails<IOException>(() => startup.SetEnabled(false), "no removing another command");

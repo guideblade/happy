@@ -1,4 +1,5 @@
 using System.Net.Http;
+using Happy.Desktop;
 
 namespace Happy.Tests;
 
@@ -7,6 +8,7 @@ internal static partial class Tests
     sealed class SubscriptionHandler(params HttpResponseMessage[] replies) : HttpMessageHandler
     {
         internal int Requests { get; private set; }
+        internal HttpRequestError? FirstFailure { get; init; }
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -17,7 +19,10 @@ internal static partial class Tests
                 request.RequestUri?.Host == "example.test" && request.Method == HttpMethod.Get,
                 "retry only the subscription URL"
             );
-            return Task.FromResult(replies[Requests++]);
+            int index = Requests++;
+            if (index == 0 && FirstFailure is { } failure)
+                throw new HttpRequestException(failure, "https://example.test/secret");
+            return Task.FromResult(replies[FirstFailure == null ? index : index - 1]);
         }
     }
 
@@ -57,6 +62,32 @@ internal static partial class Tests
         Fails<DeviceRequired>(() => Fetch(registration), "device consent comes before a retry");
         var forbidden = new SubscriptionHandler(new HttpResponseMessage(HttpStatusCode.Forbidden));
         Fails<HttpRequestException>(() => Fetch(forbidden), "do not retry access errors");
+        var transient = new SubscriptionHandler(
+            new HttpResponseMessage { Content = new StringContent(server) }
+        )
+        {
+            FirstFailure = HttpRequestError.ConnectionError,
+        };
+        Expect(
+            Fetch(transient).Nodes.Count == 1 && transient.Requests == 2,
+            "retry a transient connection error once on the original provider"
+        );
+        var tls = new SubscriptionHandler { FirstFailure = HttpRequestError.SecureConnectionError };
+        var error = Fails<HttpRequestException>(() => Fetch(tls), "do not retry failed TLS");
+        Expect(
+            tls.Requests == 1
+                && Subscription.RequestFailure(error)
+                    == "Couldn’t establish a secure connection to the subscription provider.",
+            "the error identifies TLS without echoing a private URL"
+        );
+        Expect(
+            Shell.CanRefreshSubscriptions("ON", "READY")
+                && Shell.CanRefreshSubscriptions("OFF", "")
+                && !Shell.CanRefreshSubscriptions("ON", "DIRECT")
+                && !Shell.CanRefreshSubscriptions("ON", "WAIT")
+                && !Shell.CanRefreshSubscriptions("STALE", ""),
+            "scheduled refresh works through the connected VPN and waits for the tunnel to settle"
+        );
     }
 
     static void TestSubscriptionInfo()

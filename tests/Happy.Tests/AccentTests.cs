@@ -17,16 +17,24 @@ internal static partial class Tests
         var previous = theme.Accent;
         try
         {
-            var sky = Color.FromRgb(0x25, 0xB7, 0xF5);
-            Expect(preference.Load() == sky, "new accounts start with #25B7F5");
+            var gold = Color.FromRgb(0xFF, 0xBC, 0x26);
+            Expect(
+                preference.Load() == gold && !File.Exists(file),
+                "use #FFBC26 without saving a preference for an untouched account"
+            );
             File.WriteAllText(file, "invalid");
-            Expect(preference.Load() == sky, "malformed color falls back to sky");
+            Expect(preference.Load() == gold, "malformed color falls back to gold");
+            File.WriteAllText(file, "#25B7F5");
+            Expect(
+                preference.Load() == Color.FromRgb(0x25, 0xB7, 0xF5),
+                "preserve an explicitly saved sky accent across the default change"
+            );
             File.WriteAllText(file, "#FF0033");
             Expect(
                 preference.Load() == Color.FromRgb(255, 0, 51),
                 "preserve a saved crimson accent"
             );
-            theme.SetAccent(sky);
+            theme.SetAccent(gold);
             var picker = new AccentPicker(preference);
             source.RootVisual = picker;
             picker.UpdateLayout();
@@ -113,9 +121,9 @@ internal static partial class Tests
                 );
             }
             picker.ResetAccent.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Expect(preference.Load() == sky && theme.Accent == sky, "reset the saved accent");
+            Expect(preference.Load() == gold && theme.Accent == gold, "reset the saved accent");
             Expect(
-                accent.Color == sky && picker.HexInput.Text == "#25B7F5",
+                accent.Color == gold && picker.HexInput.Text == "#FFBC26",
                 "reset the live accent"
             );
 

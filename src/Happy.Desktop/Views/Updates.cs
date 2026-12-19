@@ -27,6 +27,7 @@ public partial class Shell
         updateMode = AppUpdates.Load(AppUpdates.Folder);
         InitializeAppUpdates();
         UpdateModePicker.SelectionChanged += UpdatePreferenceChanged;
+        ContentRendered += ShowMissedReleases;
         Closed += (_, _) => updateWork?.Cancel();
         nextUpdateCheck = DateTime.UtcNow.AddSeconds(15);
         updatesStarted = true;

@@ -34,11 +34,15 @@ public partial class Shell
     readonly Dictionary<string, DateTime> nextAttempt = [];
     bool refreshingFeeds;
 
+    internal static bool CanRefreshSubscriptions(string mode, string state) =>
+        mode is "OFF" or "NEW" or "IDLE" || (mode is "ON" or "TRIAL" && state == "READY");
+
     async void RefreshDueFeeds()
     {
         var token = listStop.Token;
         bool Busy() => busy || token.IsCancellationRequested || OwnedWindows.Count > 0;
-        if (refreshingFeeds || Busy())
+        var router = Machine.State();
+        if (refreshingFeeds || Busy() || !CanRefreshSubscriptions(router.Mode, router.State))
             return;
         refreshingFeeds = true;
         try
@@ -54,7 +58,7 @@ public partial class Shell
             if (groups.Length == 0)
                 return;
             var updates = new Dictionary<string, Subscription>();
-            var failures = new List<string>();
+            var failures = new List<(string Key, string Reason)>();
             foreach (var group in groups)
             {
                 if (Busy() || policy != snapshot)
@@ -80,10 +84,18 @@ public partial class Shell
                 {
                     return;
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
                     // A background refresh cannot prompt for device registration or expose URLs.
-                    failures.AddRange(group.Select(pair => pair.Key));
+                    var reason = ex switch
+                    {
+                        DeviceRequired => Tr("Refresh manually to approve device registration."),
+                        ProviderNotice => Problem(ex.Message),
+                        _ => Tr(
+                            "Could not load subscription. Check the URL, provider and connection."
+                        ),
+                    };
+                    failures.AddRange(group.Select(pair => (pair.Key, reason)));
                 }
             }
             if (Busy() || policy != snapshot)
@@ -97,15 +109,25 @@ public partial class Shell
                     },
                     background: true
                 );
-            foreach (var key in failures)
+            foreach (var key in updates.Keys)
+                nextAttempt.Remove(key);
+            foreach (var (key, _) in failures)
                 nextAttempt[key] = DateTime.UtcNow.AddMinutes(30);
             if (failures.Count > 0)
+            {
                 Say(
                     Tr("Automatic refresh skipped for "),
-                    RouteLabel(policy, failures[0]),
-                    Tr(". Previous servers kept. Refresh manually to review."),
+                    RouteLabel(policy, failures[0].Key),
+                    ". " + failures[0].Reason + Tr(" Previous servers kept."),
                     true
                 );
+                failedRefresh = failures[0].Key;
+            }
+            else if (failedRefresh != null && updates.ContainsKey(failedRefresh))
+            {
+                failedRefresh = null;
+                Motion.Dismiss(MessageBoxBar);
+            }
         }
         catch (Exception)
         {
