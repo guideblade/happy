@@ -75,14 +75,14 @@ public partial class Shell
     static string IndexText(Policy policy, Rule r) =>
         string.Join(' ', r.Type, Tr(r.Type), Readable(r), r.Match, RouteLabel(policy, r.Via));
 
-    Border RouteBadge(string via)
+    Border RouteBadge(string via, string? caption = null)
     {
-        string label = RouteLabel(policy, via);
+        string label = caption ?? RouteLabel(policy, via);
         var badge = via switch
         {
-            "Direct" => Chip(label, Color("#A3C7FF"), Color("#202C3F")),
+            "Direct" => Chip(label, Paint("DirectText"), Color("#202C3F")),
             "Block" => Chip(label, Paint("DangerText"), Paint("DangerFill")),
-            "" => Chip(Tr("Mixed"), Color("#C7CBDB"), Color("#29292C")),
+            "" => Chip(caption ?? Tr("Mixed"), Color("#C7CBDB"), Color("#29292C")),
             _ => Chip(label, Paint("AccentText"), Paint("SelectedFill")),
         };
         TextElement.SetFontFamily(badge, RouteFont(via));
@@ -415,6 +415,7 @@ public partial class Shell
                         rows,
                         Ru ? $"Сохранённые домены: {list.Name}" : list.Name + " saved domains"
                     );
+                    AutomationProperties.SetAutomationId(rows, "Domains." + list.Id);
                     body.Children.Add(rows);
                 }
             );
@@ -524,7 +525,7 @@ public partial class Shell
         var (w, box) = Dialog(group == null ? Tr("New rule group") : Tr("Edit rule group"));
         w.Width = Math.Min(600, SystemParameters.WorkArea.Width - 24);
         var name = new TextBox { Text = group?.Name ?? "", MaxLength = 60 };
-        Field(box, Tr("Group name"), name);
+        Field(box, "GroupName", Tr("Group name"), name);
         w.ContentRendered += (_, _) => name.Focus();
         if (group == null)
         {
@@ -541,7 +542,7 @@ public partial class Shell
         };
         box.Children.Add(details);
         var search = new TextBox();
-        Field(box, Tr("Find existing rules"), search);
+        Field(box, "RuleSearch", Tr("Find existing rules"), search);
         var index = ruleIndex?.Policy == policy ? ruleIndex : new RuleIndex(policy);
         var selected = policy.Rules.Where(r => index.Owner(r) == group).ToHashSet();
         var count = new TextBlock { Foreground = Paint("AccentText"), FontSize = 13 };
@@ -566,7 +567,7 @@ public partial class Shell
             );
             ((TextBlock)info.Children[0]).FontSize = 14;
             ((TextBlock)info.Children[0]).FontFamily = AppFonts.Technical;
-            var cb = new CheckBox
+            var cb = new ActionCheckBox
             {
                 Content = info,
                 IsChecked = selected.Contains(rule),

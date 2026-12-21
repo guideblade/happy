@@ -1,0 +1,692 @@
+using System.Globalization;
+using System.Threading.Channels;
+
+namespace Happy.Desktop;
+
+internal sealed record LogRecording(
+    TrafficEntry[] Entries,
+    DateTimeOffset[] Landmarks,
+    bool Incomplete = false
+);
+
+internal sealed class LogArchive : IDisposable
+{
+    const string Schema = "happy.logs.v1";
+    const string Hour = "yyyy/MM/dd/HH";
+    static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+    static readonly UTF8Encoding Utf8 = new(false, true);
+
+    readonly Channel<Action> jobs = Channel.CreateBounded<Action>(
+        new BoundedChannelOptions(256) { SingleReader = true }
+    );
+    readonly Task writer;
+    volatile string? failure;
+    internal bool Failed => failure != null;
+    internal string? Failure => failure;
+    internal string Root { get; }
+
+    internal LogArchive(string root)
+    {
+        Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        writer = Task.Run(async () =>
+        {
+            await foreach (var job in jobs.Reader.ReadAllAsync())
+                Try(job);
+        });
+    }
+
+    // Disk failure or an overloaded queue must never stall observation.
+    bool Try(Action job)
+    {
+        try
+        {
+            job();
+            return true;
+        }
+        catch (Exception e)
+            when (e
+                    is IOException
+                        or UnauthorizedAccessException
+                        or ArgumentException
+                        or JsonException
+                        or InvalidDataException
+                        or System.Security.SecurityException
+                        or NotSupportedException
+            )
+        {
+            // Keep the first reason without retaining paths or connection data.
+            failure ??= $"{e.GetType().Name} (0x{e.HResult:X8})";
+            return false;
+        }
+    }
+
+    bool Queue(Action job)
+    {
+        if (jobs.Writer.TryWrite(job))
+            return true;
+        failure ??= "Writer queue unavailable";
+        return false;
+    }
+
+    public void Dispose()
+    {
+        jobs.Writer.TryComplete();
+        writer.GetAwaiter().GetResult();
+    }
+
+    static string Key(DateTimeOffset time) => time.ToLocalTime().ToString(Hour, Invariant);
+
+    internal void Append(TrafficEntry[] entries, IReadOnlyDictionary<string, string>? names = null)
+    {
+        if (entries.Length == 0)
+            return;
+        var batch = entries
+            .Select(e => (Entry: e, Name: names?.GetValueOrDefault(e.Via)))
+            .ToArray();
+        Queue(() =>
+        {
+            foreach (var hour in batch.GroupBy(e => Key(e.Entry.Seen)))
+                Try(() =>
+                    Write(
+                        hour.Key,
+                        hour.Min(e => e.Entry.Seen),
+                        hour.Select(e => Connection(e.Entry, e.Name))
+                    )
+                );
+        });
+    }
+
+    // Persist a small explicit projection. Never serialize the policy comparison,
+    // rule contents, server profiles or credentials alongside an observation.
+    static string Connection(TrafficEntry e, string? name) =>
+        JsonSerializer.Serialize(
+            new
+            {
+                schema = Schema,
+                type = "connection",
+                time = e.Seen.ToLocalTime(),
+                pid = e.App.Pid,
+                started = e.App.Started,
+                name = e.App.Name,
+                path = e.App.Path,
+                routerPath = e.EnginePath,
+                destination = e.Destination,
+                transport = e.Network,
+                via = e.Via is "Direct" or "Block" || Guid.TryParseExact(e.Via, "N", out _)
+                    ? e.Via
+                    : null,
+                routeName = Guid.TryParseExact(e.Via, "N", out _) ? name : null,
+                fallback = e.Fallback,
+                paused = e.Paused,
+            }
+        );
+
+    internal void Applied(DateTimeOffset at) =>
+        Queue(() =>
+            Write(
+                Key(at),
+                at,
+                [
+                    JsonSerializer.Serialize(
+                        new
+                        {
+                            schema = Schema,
+                            type = "rules-applied",
+                            time = at.ToLocalTime(),
+                        }
+                    ),
+                ]
+            )
+        );
+
+    static bool Exists(string path, bool directory)
+    {
+        try
+        {
+            var flags = File.GetAttributes(path);
+            if (
+                (flags & FileAttributes.ReparsePoint) != 0
+                || flags.HasFlag(FileAttributes.Directory) != directory
+            )
+                throw new IOException("Unexpected archive path.");
+            return true;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    static void Folder(string path)
+    {
+        if (!Exists(path, true))
+            Directory.CreateDirectory(path);
+    }
+
+    // Validate an existing file once on first use, and again if it changes
+    // outside this writer. Refuse an interrupted final line rather than join it.
+    readonly Dictionary<string, (long Size, DateTime Modified, DateTimeOffset Earliest)> known = [];
+
+    void Remember(string path, DateTimeOffset earliest)
+    {
+        if (known.Count >= 64)
+            known.Clear();
+        var info = new FileInfo(path);
+        known[path] = (info.Length, info.LastWriteTimeUtc, earliest);
+    }
+
+    DateTimeOffset? Earliest(string path)
+    {
+        if (!known.TryGetValue(path, out var stamp))
+            return null;
+        var file = new FileInfo(path);
+        return stamp.Size == file.Length && stamp.Modified == file.LastWriteTimeUtc
+            ? stamp.Earliest
+            : null;
+    }
+
+    void Write(string key, DateTimeOffset first, IEnumerable<string> lines)
+    {
+        string folder = Root;
+        Folder(folder);
+        foreach (string part in key.Split('/').Take(3))
+        {
+            folder = Path.Combine(folder, part);
+            Folder(folder);
+        }
+        var path = Path.Combine(folder, key[^2..] + ".jsonl");
+        bool exists = Exists(path, false);
+        var earliest = exists ? Earliest(path) : null;
+        using (
+            var file = new FileStream(
+                path,
+                exists ? FileMode.Open : FileMode.CreateNew,
+                FileAccess.ReadWrite,
+                FileShare.Read
+            )
+        )
+        {
+            if (exists && earliest == null)
+            {
+                if (!Owned(file))
+                    throw new InvalidDataException();
+                earliest = Rows(file, key).Min(row => row.Time);
+            }
+            file.Position = file.Length;
+            using var output = new StreamWriter(file, Utf8);
+            foreach (var line in lines)
+                output.WriteLine(line);
+        }
+        Remember(path, earliest is { } value && value < first ? value : first);
+    }
+
+    static IEnumerable<(string Line, DateTimeOffset Time)> Rows(Stream file, string key)
+    {
+        using var reader = new StreamReader(file, Utf8, false, leaveOpen: true);
+        while (reader.ReadLine() is { } line)
+            yield return (line, Timestamp(line, key));
+    }
+
+    static DateTimeOffset Timestamp(string line, string key)
+    {
+        using var json = JsonDocument.Parse(line);
+        return Timestamp(json.RootElement, key);
+    }
+
+    static DateTimeOffset Timestamp(JsonElement row, string key)
+    {
+        if (
+            row.ValueKind != JsonValueKind.Object
+            || !row.TryGetProperty("schema", out var schema)
+            || schema.ValueKind != JsonValueKind.String
+            || schema.GetString() != Schema
+            || !row.TryGetProperty("type", out var type)
+            || type.ValueKind != JsonValueKind.String
+            || type.GetString() is not ("connection" or "rules-applied")
+            || !row.TryGetProperty("time", out var time)
+            || time.ValueKind != JsonValueKind.String
+            || !time.TryGetDateTimeOffset(out var at)
+            || at.ToString(Hour, Invariant) != key
+        )
+            throw new InvalidDataException();
+        return at;
+    }
+
+    bool ReadHour(
+        string path,
+        string key,
+        byte[] buffer,
+        DateTimeOffset from,
+        DateTimeOffset through,
+        List<TrafficEntry> entries,
+        List<DateTimeOffset> landmarks
+    )
+    {
+        using var file = File.OpenRead(path);
+        bool complete = true;
+        foreach (var line in Lines(file, buffer))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var row = doc.RootElement;
+                var at = Timestamp(row, key);
+                if (at < from || at > through)
+                    continue;
+                if (row.GetProperty("type").GetString() == "rules-applied")
+                    landmarks.Add(at);
+                else
+                    entries.Add(Decode(row, at));
+            }
+            catch (Exception e)
+                when (e
+                        is JsonException
+                            or InvalidDataException
+                            or KeyNotFoundException
+                            or FormatException
+                            or InvalidOperationException
+                            or ArgumentException
+                )
+            {
+                complete = false;
+            }
+        }
+        return complete;
+    }
+
+    internal Task<LogRecording> ReadAsync(DateTimeOffset from, DateTimeOffset through)
+    {
+        if (from > through)
+            return Task.FromResult(new LogRecording([], []));
+        var completion = new TaskCompletionSource<LogRecording>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        void Read()
+        {
+            var entries = new List<TrafficEntry>();
+            var landmarks = new List<DateTimeOffset>();
+            bool incomplete = false;
+            try
+            {
+                byte[] buffer = new byte[512 * 1024];
+                foreach (var (path, key) in Hours(from, through))
+                {
+                    try
+                    {
+                        incomplete |= !ReadHour(
+                            path,
+                            key,
+                            buffer,
+                            from,
+                            through,
+                            entries,
+                            landmarks
+                        );
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                        incomplete = true;
+                    }
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                incomplete = true;
+            }
+            finally
+            {
+                completion.SetResult(
+                    new(
+                        entries.OrderBy(e => e.Seen).ToArray(),
+                        landmarks.Order().ToArray(),
+                        incomplete
+                    )
+                );
+            }
+        }
+        if (!Queue(Read))
+            completion.SetResult(new([], [], true));
+        return completion.Task;
+    }
+
+    IEnumerable<(string Path, string Key)> Hours(DateTimeOffset from, DateTimeOffset through)
+    {
+        if (!Exists(Root, true))
+            yield break;
+        // A machine may have changed zones since recording. Every possible
+        // stored offset lies within 14 hours of UTC, including repeated hours.
+        const long margin = 14 * TimeSpan.TicksPerHour;
+        long lo = from.UtcTicks - margin,
+            hi = through.UtcTicks + margin;
+        foreach (var year in Folders(Root, 4))
+        foreach (var month in Folders(year, 2))
+        foreach (var day in Folders(month, 2))
+        {
+            string date = Path.GetRelativePath(Root, day).Replace('\\', '/');
+            if (
+                !DateTime.TryParseExact(
+                    date,
+                    "yyyy/MM/dd",
+                    Invariant,
+                    DateTimeStyles.None,
+                    out var midnight
+                )
+                || midnight.Ticks > hi
+                || midnight.Ticks + TimeSpan.TicksPerDay <= lo
+            )
+                continue;
+            foreach (var file in Directory.EnumerateFiles(day, "??.jsonl", Local))
+            {
+                string key = date + "/" + Path.GetFileNameWithoutExtension(file);
+                if (
+                    DateTime.TryParseExact(key, Hour, Invariant, DateTimeStyles.None, out var hour)
+                    && hour.Ticks <= hi
+                    && hour.Ticks + TimeSpan.TicksPerHour > lo
+                    && Exists(file, false)
+                )
+                    yield return (file, key);
+            }
+        }
+    }
+
+    // Split before decoding so invalid UTF-8 or a damaged line never consumes
+    // the rest of the hour. Each slice is valid until the next iteration.
+    static IEnumerable<ReadOnlyMemory<byte>> Lines(Stream file, byte[] buffer)
+    {
+        int used = 0;
+        bool skipping = false;
+        while (true)
+        {
+            int n = file.Read(buffer, used, buffer.Length - used);
+            if (n == 0)
+            {
+                if (used != 0 && !skipping)
+                    yield return buffer.AsMemory(0, used);
+                yield break;
+            }
+            int end = used + n,
+                start = 0;
+            int newline;
+            while ((newline = Array.IndexOf(buffer, (byte)'\n', start, end - start)) >= 0)
+            {
+                if (!skipping)
+                    yield return buffer.AsMemory(start, newline - start);
+                skipping = false;
+                start = newline + 1;
+            }
+            used = end - start;
+            if (used == buffer.Length)
+            {
+                if (!skipping)
+                    yield return ReadOnlyMemory<byte>.Empty;
+                skipping = true;
+                used = 0;
+            }
+            else if (used > 0)
+                Array.Copy(buffer, start, buffer, 0, used);
+        }
+    }
+
+    // Validate display text without probing a recorded executable or hostname.
+    static readonly char[] InvalidFileChars = Path.GetInvalidFileNameChars();
+
+    static bool Executable(string path) =>
+        path.Length == 0
+        || (
+            path.Length is > 7 and <= 32767
+            && char.IsAsciiLetter(path[0])
+            && path[1] == ':'
+            && path[2] == '\\'
+            && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            && path[3..]
+                .Split('\\')
+                .All(part =>
+                    part.Length > 0
+                    && !part.EndsWith('.')
+                    && !part.EndsWith(' ')
+                    && part.IndexOfAny(InvalidFileChars) < 0
+                )
+        );
+
+    static bool Destination(string value)
+    {
+        int colon = value.LastIndexOf(':');
+        if (
+            colon is <= 0 or > 254
+            || value.Any(char.IsControl)
+            || !ushort.TryParse(value.AsSpan(colon + 1), NumberStyles.None, Invariant, out var port)
+            || port == 0
+        )
+            return false;
+        string host = value[..colon];
+        if (host[0] == '[')
+            return host[^1] == ']'
+                && IPAddress.TryParse(host[1..^1], out var ip)
+                && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+        return Uri.CheckHostName(host) is UriHostNameType.Dns or UriHostNameType.IPv4;
+    }
+
+    static TrafficEntry Decode(JsonElement row, DateTimeOffset at)
+    {
+        string Text(string field) =>
+            row.GetProperty(field).GetString() ?? throw new InvalidDataException();
+        string? Optional(string field) =>
+            row.TryGetProperty(field, out var item) ? item.GetString() : null;
+        string path = Text("path"),
+            router = Text("routerPath"),
+            network = Text("transport"),
+            destination = Text("destination"),
+            via = Text("via");
+        string? name = Optional("name"),
+            routeName = Optional("routeName");
+        var id = row.GetProperty("pid");
+        int? pid = id.ValueKind == JsonValueKind.Null ? null : id.GetInt32();
+        DateTimeOffset? started =
+            row.TryGetProperty("started", out var start) && start.ValueKind != JsonValueKind.Null
+                ? start.GetDateTimeOffset()
+                : null;
+        // Guard sometimes supplies a process label instead of a path. Keep it
+        // as evidence, but never use a label as an editable app executable.
+        if (pid == null && path == router && !Executable(path))
+            path = "";
+        if (
+            !Executable(path)
+            || router.Length > 32767
+            || router.Any(char.IsControl)
+            || pid <= 0
+            || pid != null && path.Length == 0
+            || started > at
+            || (started != null && pid == null)
+            || network is not ("tcp" or "udp")
+            || !Destination(destination)
+            || (via is not ("Direct" or "Block") && !Guid.TryParseExact(via, "N", out _))
+            || name is { Length: > 256 }
+            || name?.Any(char.IsControl) == true
+            || routeName is { Length: > 256 }
+            || routeName?.Any(char.IsControl) == true
+        )
+            throw new InvalidDataException();
+        var app = new TrafficIdentity(
+            path,
+            string.IsNullOrWhiteSpace(name) ? Path.GetFileNameWithoutExtension(path) : name,
+            pid,
+            null,
+            null,
+            started
+        );
+        return new(
+            at,
+            app,
+            router,
+            network,
+            destination,
+            via,
+            row.GetProperty("fallback").GetBoolean(),
+            null,
+            TrafficIssue.SettingsChanged,
+            Paused: row.GetProperty("paused").GetBoolean(),
+            RecordedRouteName: via is "Direct" or "Block" ? null : routeName
+        );
+    }
+
+    internal void Expire(DateTimeOffset? cutoff)
+    {
+        if (cutoff is { } time)
+            Queue(() => Prune(time));
+    }
+
+    internal Task<bool> ClearAsync()
+    {
+        var completion = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        if (
+            !Queue(() =>
+            {
+                bool cleared = false;
+                try
+                {
+                    cleared = Prune(null);
+                }
+                finally
+                {
+                    completion.SetResult(cleared);
+                }
+            })
+        )
+            completion.SetResult(false);
+        return completion.Task;
+    }
+
+    static readonly EnumerationOptions Local = new()
+    {
+        AttributesToSkip = FileAttributes.ReparsePoint,
+        IgnoreInaccessible = false,
+    };
+
+    static IEnumerable<string> Folders(string parent, int digits) =>
+        Directory
+            .EnumerateDirectories(parent, "*", Local)
+            .Where(path =>
+                Path.GetFileName(path).Length == digits
+                && Path.GetFileName(path).All(char.IsAsciiDigit)
+            );
+
+    bool Prune(DateTimeOffset? cutoff)
+    {
+        if (!Exists(Root, true))
+            return true;
+        // UTC+14 is the latest possible local folder for an expired instant.
+        // Compare the recorded offsets inside the file, even after a zone change.
+        var limit =
+            cutoff is { } at && at.UtcDateTime < DateTime.MaxValue.AddHours(-14)
+                ? at.UtcDateTime.AddHours(14)
+                : DateTime.MaxValue;
+        bool success = true;
+        int removed = 0;
+        foreach (var year in Folders(Root, 4))
+        foreach (var month in Folders(year, 2))
+        foreach (var day in Folders(month, 2))
+        foreach (var file in Directory.EnumerateFiles(day, "??.jsonl", Local))
+        {
+            string key = Path.GetRelativePath(Root, Path.ChangeExtension(file, null))
+                .Replace('\\', '/');
+            if (
+                !DateTime.TryParseExact(key, Hour, Invariant, DateTimeStyles.None, out var hour)
+                || hour >= limit
+            )
+                continue;
+            success &= Try(() =>
+            {
+                if (ExpireHour(file, key, cutoff))
+                    removed++;
+            });
+            if (cutoff != null && removed >= 48)
+                return success;
+        }
+        return success;
+    }
+
+    // Read only the fixed ASCII prefix before parsing a potentially foreign file.
+    static bool Owned(Stream file)
+    {
+        ReadOnlySpan<byte> prefix = "{\"schema\":\"happy.logs.v1\""u8;
+        Span<byte> start = stackalloc byte[prefix.Length];
+        if (
+            file.ReadAtLeast(start, start.Length, false) != start.Length
+            || !start.SequenceEqual(prefix)
+        )
+            return false;
+        file.Position = file.Length - 1;
+        if (file.ReadByte() != '\n')
+            throw new InvalidDataException();
+        file.Position = 0;
+        return true;
+    }
+
+    bool ExpireHour(string path, string key, DateTimeOffset? cutoff)
+    {
+        if (!Exists(path, false) || Earliest(path) >= cutoff)
+            return false;
+        using var file = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read | FileShare.Delete
+        );
+        // A matching filename alone never proves ownership.
+        if (!Owned(file))
+            return false;
+        bool expired = false;
+        DateTimeOffset? kept = null;
+        foreach (var (_, time) in Rows(file, key))
+        {
+            if (cutoff == null || time < cutoff)
+                expired = true;
+            else if (kept == null || time < kept)
+                kept = time;
+        }
+        if (!expired)
+        {
+            if (kept is { } first)
+                Remember(path, first);
+            return false;
+        }
+        known.Remove(path);
+        if (kept == null)
+        {
+            File.Delete(path);
+            return true;
+        }
+
+        // Rewrite only a mixed hour. Preserve the original if a read, write
+        // or replacement fails. Never remove directories or unrelated files.
+        file.Position = 0;
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var output = new StreamWriter(new FileStream(temp, FileMode.CreateNew), Utf8))
+                foreach (var (line, time) in Rows(file, key))
+                    if (time >= cutoff)
+                        output.WriteLine(line);
+            // Windows cannot overwrite an open destination with MoveFileEx.
+            // Check that the file did not change while releasing the handle.
+            var length = file.Length;
+            var modified = File.GetLastWriteTimeUtc(path);
+            file.Dispose();
+            if (
+                !Exists(path, false)
+                || new FileInfo(path).Length != length
+                || File.GetLastWriteTimeUtc(path) != modified
+            )
+                throw new IOException("Recording changed during cleanup.");
+            File.Replace(temp, path, null);
+            Remember(path, kept.Value);
+            return true;
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+    }
+}

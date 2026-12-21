@@ -112,16 +112,17 @@ public partial class Shell
             ["Xray-core"] = "LICENSE-Xray.txt",
             ["Wintun"] = "LICENSE-Wintun.txt",
             ["Cal Sans"] = "Fonts/CalSans-OFL.txt",
-            ["Inter"] = "Fonts/Inter-OFL.txt",
+            ["SN Pro"] = "Fonts/SNPro-OFL.txt",
             ["JetBrains Mono"] = "Fonts/JetBrainsMono-OFL.txt",
             ["Twemoji"] = "Flags/NOTICE.txt",
         };
-        var selection = new ComboBox
+        var selection = new ChoiceBox
         {
             ItemsSource = notices.Keys,
             Margin = new Thickness(0, 16, 0, 12),
         };
         AutomationProperties.SetName(selection, Tr("Component"));
+        AutomationProperties.SetAutomationId(selection, "LicenseComponent");
         box.Children.Add(selection);
         var text = new TextBox
         {
@@ -136,6 +137,7 @@ public partial class Shell
             VerticalContentAlignment = VerticalAlignment.Top,
         };
         AutomationProperties.SetName(text, Tr("License text"));
+        AutomationProperties.SetAutomationId(text, "LicenseText");
         box.Children.Add(text);
         selection.SelectionChanged += (_, _) =>
         {

@@ -7,21 +7,26 @@ internal static partial class Tests
 {
     static void TestSublevel()
     {
-        var taps = new LogoClicks();
-        for (int i = 0; i < 66; i++)
-            Expect(!taps.Record(i * 150), "No early activation");
-        Expect(taps.Record(66 * 150), "Rapid clicks activate once");
-        Expect(!taps.Record(67 * 150), "Activation consumes the sequence");
-
-        taps.Reset();
-        for (int i = 0; i < 66; i++)
-            taps.Record(i * 100);
-        Expect(!taps.Record(7701), "Idle gap cancels a streak");
-        taps.Reset();
-        for (int i = 0; i < 300; i++)
-            Expect(!taps.Record(i * 310), "Slow clicks do not accumulate");
-        taps.Reset();
-        Expect(!taps.Record(93000), "Changing context clears previous clicks");
+        // Measure the first activation, including the exact idle and window
+        // boundaries. At 20,001 ms only the oldest click should expire.
+        static int FirstActivation(int step, int last, bool reset = false)
+        {
+            var taps = new LogoClicks();
+            for (int i = 0; i < 66; i++)
+                if (taps.Record(i * step))
+                    return i + 1;
+            if (reset)
+                taps.Reset();
+            bool activated = taps.Record(last);
+            if (taps.Record(last + 1))
+                return 68;
+            return activated ? 67 : 0;
+        }
+        Expect(FirstActivation(290, 20000) == 67, "the 20-second boundary is inclusive");
+        Expect(FirstActivation(290, 20001) == 68, "expire one click outside the window");
+        Expect(FirstActivation(100, 7700) == 67, "a 1,200 ms gap preserves the streak");
+        Expect(FirstActivation(100, 7701) == 0, "a 1,201 ms gap cancels the streak");
+        Expect(FirstActivation(100, 6600, reset: true) == 0, "changing context cancels the streak");
 
         var level = MazeLevel.Load();
         Expect(level.Fits(level.Start) && !level.Fits(Vector2.Zero), "Start and solid walls");
@@ -77,7 +82,7 @@ internal static partial class Tests
         var queue = new Queue<Vector2>();
         queue.Enqueue(start);
         Vector2[] directions = [Vector2.UnitX, -Vector2.UnitX, Vector2.UnitY, -Vector2.UnitY];
-        while (queue.TryDequeue(out var p))
+        while (!previous.ContainsKey(lift) && queue.TryDequeue(out var p))
         {
             foreach (var dir in directions)
             {
@@ -113,9 +118,10 @@ internal static partial class Tests
                         Expect(!game.Camera.InView(game.Watcher), "Watcher starts out of view");
                 }
             }
-            Expect(remaining > 0, "Walk through the maze");
+            if (remaining < 0 || game.Finished)
+                break;
         }
-        Expect(visited.Count == 4 && game.Finished, "Walk all four lobbies and enter the lift");
+        Expect(visited.Count == 4 && game.Finished, $"Walk all four lobbies and enter the lift, stopped at {game.Position}");
         game.Advance(3, MazeKeys.None, default, 1.6f);
         Expect(game.Done, "Return to the editor after lift fade");
     }

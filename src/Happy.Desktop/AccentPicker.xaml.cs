@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -38,6 +40,129 @@ internal readonly record struct Hsv(double Hue, double Saturation, double Value)
     }
 }
 
+public sealed class AccentSurface : Grid
+{
+    public bool IsHue { get; set; }
+    internal event Action<Hsv>? Changed;
+    Hsv current;
+
+    protected override AutomationPeer OnCreateAutomationPeer() =>
+        IsHue ? new HuePeer(this) : new FieldPeer(this);
+
+    internal void Display(Hsv value)
+    {
+        var old = current;
+        current = value;
+        if (UIElementAutomationPeer.FromElement(this) is not { } peer)
+            return;
+        if (IsHue && old.Hue != value.Hue)
+            peer.RaisePropertyChangedEvent(
+                RangeValuePatternIdentifiers.ValueProperty,
+                old.Hue,
+                value.Hue
+            );
+        if (!IsHue && (old.Saturation != value.Saturation || old.Value != value.Value))
+            peer.RaisePropertyChangedEvent(
+                ValuePatternIdentifiers.ValueProperty,
+                Format(old),
+                Format(value)
+            );
+    }
+
+    void Apply(Hsv value)
+    {
+        if (!IsEnabled)
+            throw new ElementNotEnabledException();
+        Changed?.Invoke(value);
+    }
+
+    sealed class HuePeer(AccentSurface owner)
+        : FrameworkElementAutomationPeer(owner),
+            IRangeValueProvider
+    {
+        AccentSurface Surface => (AccentSurface)Owner;
+
+        protected override string GetClassNameCore() => "Hue";
+
+        protected override AutomationControlType GetAutomationControlTypeCore() =>
+            AutomationControlType.Slider;
+
+        public override object? GetPattern(PatternInterface patternInterface) =>
+            patternInterface == PatternInterface.RangeValue
+                ? this
+                : base.GetPattern(patternInterface);
+
+        public double Minimum => 0;
+        public double Maximum => 360;
+        public double SmallChange => 1;
+        public double LargeChange => 10;
+        public double Value => Surface.current.Hue;
+        public bool IsReadOnly => !Surface.IsEnabled;
+
+        public void SetValue(double value)
+        {
+            if (!double.IsFinite(value) || value < Minimum || value > Maximum)
+                throw new ArgumentOutOfRangeException(nameof(value));
+            Surface.Apply(Surface.current with { Hue = value });
+        }
+    }
+
+    // Both axes are set together so changing brightness never resets saturation.
+    static string Format(Hsv color) =>
+        FormattableString.Invariant($"{color.Saturation * 100:0.###}, {color.Value * 100:0.###}");
+
+    sealed class FieldPeer(AccentSurface owner)
+        : FrameworkElementAutomationPeer(owner),
+            IValueProvider
+    {
+        AccentSurface Surface => (AccentSurface)Owner;
+
+        protected override string GetClassNameCore() => "SaturationBrightness";
+
+        protected override AutomationControlType GetAutomationControlTypeCore() =>
+            AutomationControlType.Custom;
+
+        protected override string GetHelpTextCore() =>
+            Ru
+                ? "Насыщенность и яркость в процентах через запятую, например 80, 60. Используйте стрелки для изменения."
+                : "Saturation and brightness in percent, separated by a comma, for example 80, 60. Use the arrow keys to adjust.";
+
+        public override object? GetPattern(PatternInterface patternInterface) =>
+            patternInterface == PatternInterface.Value ? this : base.GetPattern(patternInterface);
+
+        public string Value => Format(Surface.current);
+        public bool IsReadOnly => !Surface.IsEnabled;
+
+        public void SetValue(string value)
+        {
+            static double Percent(string part)
+            {
+                if (
+                    !double.TryParse(
+                        part.Trim(),
+                        System.Globalization.NumberStyles.AllowDecimalPoint,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out double number
+                    )
+                    || !double.IsFinite(number)
+                    || number is < 0 or > 100
+                )
+                    throw new ArgumentOutOfRangeException(nameof(part));
+                return number / 100;
+            }
+            if (value?.Split(',') is not [var saturation, var brightness])
+                throw new ArgumentException(GetHelpTextCore(), nameof(value));
+            Surface.Apply(
+                Surface.current with
+                {
+                    Saturation = Percent(saturation),
+                    Value = Percent(brightness),
+                }
+            );
+        }
+    }
+}
+
 public partial class AccentPicker : UserControl
 {
     static readonly string DefaultHex = AccentTheme.Hex(AccentTheme.Default);
@@ -68,6 +193,8 @@ public partial class AccentPicker : UserControl
     {
         this.preference = preference;
         InitializeComponent();
+        HueStrip.Changed += ApplySelection;
+        Field.Changed += ApplySelection;
         foreach (var (_, hex) in Presets)
         {
             var swatch = new RadioButton
@@ -75,7 +202,14 @@ public partial class AccentPicker : UserControl
                 Style = (Style)FindResource("Swatch"),
                 Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)),
             };
-            swatch.Click += (_, _) => Choose(((SolidColorBrush)swatch.Background).Color);
+            // SelectionItemPattern sets IsChecked directly. Preview synchronizes
+            // the radio group after applying the color and must not save it again.
+            swatch.Checked += (_, _) =>
+            {
+                var color = ((SolidColorBrush)swatch.Background).Color;
+                if (color != AccentTheme.Current.Accent)
+                    Choose(color);
+            };
             Swatches.Children.Add(swatch);
         }
         RefreshLanguage();
@@ -106,6 +240,8 @@ public partial class AccentPicker : UserControl
     void Preview(bool typing = false)
     {
         var color = selection.ToRgb();
+        HueStrip.Display(selection);
+        Field.Display(selection);
         AccentTheme.Current.SetAccent(color);
         PureHue.Color = new Hsv(selection.Hue, 1, 1).ToRgb();
         HueMarker.Background = new SolidColorBrush(PureHue.Color);
@@ -215,6 +351,13 @@ public partial class AccentPicker : UserControl
 
     void SavePick(object sender, MouseEventArgs e) => Save();
 
+    void ApplySelection(Hsv value)
+    {
+        selection = value;
+        Preview();
+        Save();
+    }
+
     void Adjust(object sender, KeyEventArgs e)
     {
         int dx =
@@ -229,7 +372,7 @@ public partial class AccentPicker : UserControl
             return;
         e.Handled = true;
         int step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 10 : 1;
-        selection =
+        ApplySelection(
             sender == HueStrip
                 ? selection with
                 {
@@ -239,8 +382,7 @@ public partial class AccentPicker : UserControl
                 {
                     Saturation = Math.Clamp(selection.Saturation + dx * step / 100d, 0, 1),
                     Value = Math.Clamp(selection.Value + dy * step / 100d, 0, 1),
-                };
-        Preview();
-        Save();
+                }
+        );
     }
 }

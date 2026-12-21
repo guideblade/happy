@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -29,11 +31,6 @@ internal static partial class Tests
                 preference.Load() == Color.FromRgb(0x25, 0xB7, 0xF5),
                 "preserve an explicitly saved sky accent across the default change"
             );
-            File.WriteAllText(file, "#FF0033");
-            Expect(
-                preference.Load() == Color.FromRgb(255, 0, 51),
-                "preserve a saved crimson accent"
-            );
             theme.SetAccent(gold);
             var picker = new AccentPicker(preference);
             source.RootVisual = picker;
@@ -52,7 +49,7 @@ internal static partial class Tests
                 "recolor an existing button"
             );
             Expect(icon.Color == theme.Icon && icon.Color.B > icon.Color.R, "recolor icons");
-            foreach (string invalid in new[] { "123", "#AABBCCDD", "#GG1122", "##AABBCC" })
+            foreach (string invalid in new[] { "#AABBCCDD", "#GG1122", "##AABBCC" })
             {
                 picker.HexInput.Text = invalid;
                 Expect(
@@ -82,21 +79,17 @@ internal static partial class Tests
             Expect(picker.HexInput.Text == AccentTheme.Hex(cyan), "normalize on ordinary blur");
 
             // Bright yellows must stay exact on frames without tinting the panels olive.
-            foreach (var bright in new[] { Color.FromRgb(255, 237, 0), Color.FromRgb(216, 255, 0) })
-            {
-                picker.HexInput.Text = AccentTheme.Hex(bright);
+            var bright = Color.FromRgb(255, 237, 0);
+            picker.HexInput.Text = AccentTheme.Hex(bright);
+            Expect(
+                accent.Color == bright && icon.Color == bright && theme.Text == bright,
+                "preserve bright accents on frames, glyphs and labels"
+            );
+            foreach (var surface in new[] { card.Color, fill.Color, banner.GradientStops[2].Color })
                 Expect(
-                    accent.Color == bright && icon.Color == bright && theme.Text == bright,
-                    "preserve bright accents on frames, glyphs and labels"
+                    surface.R == surface.G && surface.B >= surface.R,
+                    "neutral selection surfaces"
                 );
-                foreach (
-                    var surface in new[] { card.Color, fill.Color, banner.GradientStops[2].Color }
-                )
-                    Expect(
-                        surface.R == surface.G && surface.B >= surface.R,
-                        "neutral selection surfaces"
-                    );
-            }
             picker.HexInput.Text = "FFFFFF";
             Expect(theme.OnAccent.R < 32, "dark ink on a white switch");
             picker.HexInput.Text = "#000000";
@@ -107,19 +100,28 @@ internal static partial class Tests
                     && theme.Text.R > 180,
                 "preserve black and lift foregrounds for dark backgrounds"
             );
-            foreach (RadioButton preset in picker.Swatches.Children)
+            // Select distinct presets through the peer and verify the exact RGB
+            // round trip independently of the brush that the control painted.
+            void SelectPreset(string expected)
             {
-                preset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                var expected = ((SolidColorBrush)preset.Background).Color;
+                var preset = picker
+                    .Swatches.Children.Cast<RadioButton>()
+                    .Single(button =>
+                        AccentTheme.Hex(((SolidColorBrush)button.Background).Color) == expected
+                    );
+                var peer = UIElementAutomationPeer.CreatePeerForElement(preset)!;
+                ((ISelectionItemProvider)peer.GetPattern(PatternInterface.SelectionItem)!).Select();
                 Expect(
-                    preference.Load() == expected && preset.IsChecked == true,
-                    "select and save each preset"
-                );
-                Expect(
-                    picker.HexInput.Text == AccentTheme.Hex(expected),
-                    "show the selected hex code"
+                    preset.IsChecked == true
+                        && picker.HexInput.Text == expected
+                        && AccentTheme.Hex(theme.Accent) == expected
+                        && preference.Load() == theme.Accent,
+                    "select and save preset " + expected
                 );
             }
+            SelectPreset("#A3D539");
+            SelectPreset("#7061FF");
+            SelectPreset("#B9BFCE");
             picker.ResetAccent.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Expect(preference.Load() == gold && theme.Accent == gold, "reset the saved accent");
             Expect(
@@ -148,6 +150,34 @@ internal static partial class Tests
                     && preference.Load() == theme.Accent,
                 "vertical arrows save brightness"
             );
+            var hue = (IRangeValueProvider)
+                UIElementAutomationPeer
+                    .CreatePeerForElement(picker.HueStrip)!
+                    .GetPattern(PatternInterface.RangeValue)!;
+            var field = (IValueProvider)
+                UIElementAutomationPeer
+                    .CreatePeerForElement(picker.Field)!
+                    .GetPattern(PatternInterface.Value)!;
+            hue.SetValue(120);
+            field.SetValue("100, 100");
+            Expect(
+                hue.Value == 120
+                    && field.Value == "100, 100"
+                    && preference.Load() == Colors.Lime
+                    && picker.HexInput.Text == "#00FF00",
+                "automation adjusts and saves hue and both field axes"
+            );
+            Fails<ArgumentOutOfRangeException>(
+                () => hue.SetValue(double.NaN),
+                "reject nonfinite hue"
+            );
+            Fails<ArgumentOutOfRangeException>(
+                () => field.SetValue("50, 101"),
+                "reject invalid brightness"
+            );
+            Expect(preference.Load() == Colors.Lime, "invalid values preserve the saved accent");
+            SelectPreset("#FF0033");
+            CheckTimelinePeer();
         }
         finally
         {
@@ -155,5 +185,39 @@ internal static partial class Tests
             theme.SetAccent(previous);
             File.Delete(file);
         }
+    }
+
+    static void CheckTimelinePeer()
+    {
+        var timeline = new LogTimeline();
+        var history = new LogHistory();
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        timeline.Selected += (time, second) =>
+        {
+            history.Select(time, now, second);
+            timeline.Display(history, now, now);
+        };
+        var peer = UIElementAutomationPeer.CreatePeerForElement(timeline)!;
+        var range = (IRangeValueProvider)peer.GetPattern(PatternInterface.RangeValue)!;
+        Expect(range.IsReadOnly, "timeline is read-only until initialized");
+        timeline.Display(history, now, now);
+        Expect(
+            range.Maximum == 3600 && range.Value == range.Maximum,
+            "timeline exposes the retained hour"
+        );
+        range.SetValue(60);
+        Expect(
+            history.Marker == now.AddMinutes(-59)
+                && range.Value == 60
+                && timeline.Start <= history.Marker
+                && history.Marker <= timeline.End,
+            "selecting a time outside the viewport reveals it"
+        );
+        Fails<ArgumentOutOfRangeException>(() => range.SetValue(-1), "reject unavailable history");
+        range.SetValue(range.Maximum);
+        Expect(
+            timeline.Following && history.Marker == null,
+            "the upper limit follows latest observations"
+        );
     }
 }

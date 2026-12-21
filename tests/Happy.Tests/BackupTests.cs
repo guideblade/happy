@@ -28,7 +28,8 @@ internal static partial class Tests
         var different = Subscription.Parse(
             selected.Replace("#original", "&sni=changed.example.com#new") + "\n" + added
         );
-        for (int i = 0; i < 5; i++)
+        // First replacement and a second refresh of the pending replacement.
+        for (int i = 0; i < 2; i++)
         {
             p.Feeds[key] = different.RefreshCatalog(p.Feeds[key], selected);
             p = JsonSerializer.Deserialize<Policy>(p.Serialize())!;
@@ -105,6 +106,10 @@ internal static partial class Tests
             File.WriteAllText(Path.Combine(home, "Updates", "installer.exe"), "ignored");
             File.WriteAllText(Path.Combine(home, "other.txt"), "ignored");
             File.WriteAllText(Path.Combine(home, "accent.txt"), "#25B7F5");
+            File.WriteAllText(Path.Combine(home, "log-retention.txt"), "60");
+            File.WriteAllText(Path.Combine(home, "log-recording.txt"), "Always 15");
+            Directory.CreateDirectory(Path.Combine(home, "Logs"));
+            File.WriteAllText(Path.Combine(home, "Logs", "00.jsonl"), "private");
             var policy = Path.Combine(home, "policy.bin");
             var encrypted = ProtectedData.Protect(
                 "sample"u8.ToArray(),
@@ -122,7 +127,10 @@ internal static partial class Tests
                 File.ReadAllText(Path.Combine(first, "Updates", "mode.txt")) == "Check"
                     && File.ReadAllText(Path.Combine(first, "Updates", "hide-release-notes.txt"))
                         == "True"
-                    && Directory.GetFiles(first, "*", SearchOption.AllDirectories).Length == 4,
+                    && File.ReadAllText(Path.Combine(first, "log-retention.txt")) == "60"
+                    && File.ReadAllText(Path.Combine(first, "log-recording.txt")) == "Always 15"
+                    && !Directory.Exists(Path.Combine(first, "Logs"))
+                    && Directory.GetFiles(first, "*", SearchOption.AllDirectories).Length == 6,
                 "only user settings are included"
             );
             Expect(

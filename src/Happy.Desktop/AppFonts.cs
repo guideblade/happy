@@ -9,12 +9,13 @@ public static class AppFonts
     // Use the same faces in the installed editor and in hosts loading Happy.dll.
     static readonly Uri Root = new("pack://application:,,,/Happy;component/");
     public static FontFamily Body { get; } =
-        new(Root, "./Fonts/#Cal Sans Text UI 10pt UI, ./Fonts/#Inter, Segoe UI");
+        new(Root, "./Fonts/#Cal Sans Text UI 10pt UI, ./Fonts/#SN Pro, Segoe UI, Segoe UI Symbol");
     public static FontFamily Heading { get; } =
-        new(Root, "./Fonts/#Cal Sans Display, ./Fonts/#Inter, Segoe UI");
-    public static FontFamily UserText { get; } = new(Root, "./Fonts/#Inter, Segoe UI");
+        new(Root, "./Fonts/#Cal Sans Display, ./Fonts/#SN Pro, Segoe UI, Segoe UI Symbol");
+    public static FontFamily UserText { get; } =
+        new(Root, "./Fonts/#SN Pro, Segoe UI, Segoe UI Symbol");
     public static FontFamily Technical { get; } =
-        new(Root, "./Fonts/#JetBrains Mono, Consolas, ./Fonts/#Inter, Segoe UI");
+        new(Root, "./Fonts/#JetBrains Mono, Consolas, ./Fonts/#SN Pro, Segoe UI, Segoe UI Symbol");
 
     internal static void SetValue(
         TextBlock label,

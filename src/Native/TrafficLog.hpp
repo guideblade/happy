@@ -1,0 +1,179 @@
+#pragma once
+#include <sddl.h>
+#include <unordered_map>
+#include <charconv>
+
+// The router tags diagnostic lines with a connection ID. Keep only fields for
+// new tunnel flows, never raw error text, DNS queries or local profile probes.
+struct TrafficLog
+{
+    struct Flow
+    {
+        ULONGLONG tick;
+        string source, destination, network, path, domain;
+    };
+    unordered_map<unsigned, Flow> flows;
+
+    void expire(ULONGLONG now)
+    {
+        erase_if(flows, [now](const auto &entry) { return now - entry.second.tick > 15000; });
+    }
+
+    string observe(string_view line, ULONGLONG now)
+    {
+        if (!line.starts_with("INFO[") && !line.starts_with("DEBUG["))
+            return {};
+        auto start = line.find("] [");
+        if (start == string_view::npos)
+            return {};
+        line.remove_prefix(start + 3);
+        unsigned id = 0;
+        auto num = from_chars(line.data(), line.data() + line.size(), id);
+        auto end = line.find("] ");
+        if (num.ec != errc{} || num.ptr == line.data() + line.size() || *num.ptr != ' ' ||
+            end == string_view::npos || end > 40)
+            return {};
+        line.remove_prefix(end + 2);
+        if (any_of(line.begin(), line.end(), [](unsigned char c) { return c < 32; }))
+            return {};
+        auto take = [&](string_view prefix) {
+            if (!line.starts_with(prefix))
+                return false;
+            line.remove_prefix(prefix.size());
+            return true;
+        };
+
+        if (take("inbound/tun[tun-in]: inbound "))
+        {
+            bool udp = take("packet ");
+            if (take("connection from "))
+            {
+                if (flows.size() >= 1024)
+                    flows.clear();
+                flows[id] = Flow{now, string(line), {}, udp ? "udp" : "tcp", {}, {}};
+            }
+            else if (take("connection to ") && flows.contains(id))
+                flows[id].destination = line;
+            return {};
+        }
+        auto it = flows.find(id);
+        if (it == flows.end() || !take("router: "))
+            return {};
+        Flow &flow = it->second;
+        if (take("found process path: "))
+            flow.path = line;
+        else if (take("found fakeip domain: "))
+            flow.domain = line;
+        else if (take("match["))
+        {
+            auto separator = line.rfind(" => ");
+            auto bracket = line.find(']');
+            if (separator == string_view::npos || bracket >= separator)
+                return {};
+            bool fallback = bracket + 1 == separator;
+            line.remove_prefix(separator + 4);
+            if (line.starts_with("resolve"))
+                return {}; // WireGuard resolution precedes its routing action.
+            string route;
+            if (line == "reject")
+                route = "Block";
+            else if (take("route(") && line.ends_with(')'))
+            {
+                line.remove_suffix(1);
+                if (line == "Direct" ||
+                    (line.size() == 32 && line.find_first_not_of("0123456789abcdef") == string_view::npos))
+                    route = line;
+            }
+            string result;
+            if (!route.empty() && !flow.destination.empty() && now - flow.tick <= 15000)
+                result = to_string(flow.tick) + "\t" + flow.network + "\t" + flow.source + "\t" +
+                         flow.destination + "\t" + flow.domain + "\t" + flow.path + "\t" + route +
+                         (fallback ? "\t1\n" : "\t0\n");
+            flows.erase(it);
+            return result;
+        }
+        return {};
+    }
+};
+
+// Local, read-only and non-blocking. A missing viewer, a full buffer or a
+// failed setup must never affect routing or the lifetime of the service.
+struct TrafficPipe
+{
+    Handle server;
+    TrafficLog log;
+    string header;
+    bool connected = false;
+    ULONGLONG last = 0;
+
+    void open(const string &revision, bool paused)
+    {
+        Handle file(CreateFileW((root + L"\\Private\\logs.sid").c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        char buf[200];
+        DWORD n = 0;
+        if (file.h == INVALID_HANDLE_VALUE || !ReadFile(file.h, buf, sizeof(buf), &n, nullptr) || n == 0 ||
+            n >= sizeof(buf))
+            return;
+        string_view sid(buf, n);
+        if (!sid.starts_with("S-1-") || sid.substr(4).find_first_not_of("0123456789-") != string_view::npos)
+            return;
+        wstring acl = L"O:SYG:SYD:P(A;;GA;;;SY)(A;;GR;;;" + wstring(sid.begin(), sid.end()) + L")";
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(acl.c_str(), SDDL_REVISION_1, &sd, nullptr))
+            return;
+        SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
+        server.reset(CreateNamedPipeW(
+            L"\\\\.\\pipe\\RouteLock.Traffic.1", PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 262144, 0, 0, &sa));
+        LocalFree(sd);
+        header = revision + (paused ? "\t1\n" : "\t0\n");
+    }
+
+    void send(string_view data)
+    {
+        DWORD written = 0;
+        if (!WriteFile(server.h, data.data(), (DWORD)data.size(), &written, nullptr) ||
+            written != data.size())
+        {
+            connected = false;
+            DisconnectNamedPipe(server.h);
+            log.flows.clear();
+        }
+    }
+    void poll()
+    {
+        if (!server.h || server.h == INVALID_HANDLE_VALUE)
+            return;
+        ULONGLONG now = GetTickCount64();
+        if (!connected)
+        {
+            if (!ConnectNamedPipe(server.h, nullptr))
+            {
+                DWORD err = GetLastError();
+                if (err == ERROR_NO_DATA)
+                    DisconnectNamedPipe(server.h);
+                if (err != ERROR_PIPE_CONNECTED)
+                    return;
+            }
+            connected = true;
+            last = now;
+            send(header);
+        }
+        else if (now - last >= 1000)
+        {
+            log.expire(now);
+            send("\n");
+            last = now;
+        }
+    }
+    void observe(string_view line)
+    {
+        if (connected)
+        {
+            auto event = log.observe(line, GetTickCount64());
+            if (!event.empty())
+                send(event);
+        }
+    }
+};

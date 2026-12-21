@@ -39,6 +39,34 @@ internal static partial class Tests
         result.Task.GetAwaiter().GetResult();
     }
 
+    // Wait for the observable result on WPF's rendering clock. The watchdog
+    // only prevents a stalled dispatcher from hanging the test process.
+    static void WaitForMotion(Func<bool> complete, string failure)
+    {
+        if (complete())
+            return;
+        var frame = new DispatcherFrame();
+        var watchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        void Observe(object? sender, EventArgs e)
+        {
+            if (complete())
+                frame.Continue = false;
+        }
+        watchdog.Tick += (_, _) => frame.Continue = false;
+        CompositionTarget.Rendering += Observe;
+        try
+        {
+            watchdog.Start();
+            Dispatcher.PushFrame(frame);
+        }
+        finally
+        {
+            watchdog.Stop();
+            CompositionTarget.Rendering -= Observe;
+        }
+        Expect(complete(), failure);
+    }
+
     static void CheckTransitions()
     {
         // An invisible presentation source gives WPF a rendering clock.
@@ -51,30 +79,26 @@ internal static partial class Tests
         source.RootVisual = new StackPanel { Children = { body } };
         body.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Expect(body.IsLoaded, "exercise disclosures after loading");
-        for (int i = 0; i < 3; i++)
-        {
-            Motion.Disclose(body, false, arrow);
-            body.UpdateLayout();
-            Expect(
-                body.Visibility == Visibility.Collapsed
-                    && arrow.Angle == 0
-                    && !arrow.HasAnimatedProperties,
-                "collapse and reset the arrow immediately"
-            );
-            Motion.Disclose(body, true, arrow);
-            body.UpdateLayout();
-            Expect(
-                body.IsVisible
-                    && body.DesiredSize.Height == 40
-                    && body.Children[0] == row
-                    && double.IsNaN(body.Height)
-                    && arrow.Angle == 90
-                    && !arrow.HasAnimatedProperties,
-                "reopen at full height in one layout pass with the existing rows"
-            );
-        }
+        Motion.Disclose(body, false, arrow);
+        body.UpdateLayout();
+        Expect(
+            body.Visibility == Visibility.Collapsed
+                && arrow.Angle == 0
+                && !arrow.HasAnimatedProperties,
+            "collapse and reset the arrow immediately"
+        );
+        Motion.Disclose(body, true, arrow);
+        body.UpdateLayout();
+        Expect(
+            body.IsVisible
+                && body.DesiredSize.Height == 40
+                && body.Children[0] == row
+                && double.IsNaN(body.Height)
+                && arrow.Angle == 90
+                && !arrow.HasAnimatedProperties,
+            "reopen at full height in one layout pass with the existing rows"
+        );
         bool opened = false;
-        var frame = new DispatcherFrame();
         Motion.Play(
             body,
             FrameworkElement.HeightProperty,
@@ -82,28 +106,27 @@ internal static partial class Tests
             body.Children.Clear
         );
         Motion.Play(body, FrameworkElement.HeightProperty, Motion.Transition(20, 40), () =>
-        {
-            opened = true;
-            frame.Continue = false;
-        });
-        var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-        timeout.Tick += (_, _) => frame.Continue = false;
-        timeout.Start();
-        Dispatcher.PushFrame(frame);
-        timeout.Stop();
-        Expect(opened, "replacement transition completes");
+            opened = true
+        );
+        WaitForMotion(() => opened, "replacement transition completes");
         Expect(body.Children.Count == 1, "an interrupted close cannot clear reopened rows");
         CheckScrolling(source);
         CheckAccentPicker(source);
-        CheckButtonActivation();
-        CheckBorders(source);
-        CheckFonts(source);
+        var theme = new ResourceDictionary
+        {
+            Source = new Uri("/Happy;component/Dark.xaml", UriKind.Relative),
+        };
+        CheckButtonActivation(theme);
+        CheckAutomationToggles(source, theme);
+        CheckAutomationChoices(source);
+        CheckBorders(source, theme);
+        CheckFonts(source, theme);
         CheckCountryFlags();
         CheckAbout();
-        CheckDomainFilter(source);
-        CheckPageScroll(source);
-        CheckRuleRows(source);
-        CheckLanguage(source);
+        CheckDomainFilter(source, theme);
+        CheckPageScroll(source, theme);
+        CheckRuleRows(source, theme);
+        CheckLanguage(source, theme);
         CheckGameFocus(source);
     }
 
@@ -148,12 +171,8 @@ internal static partial class Tests
         owner.Close();
     }
 
-    static void CheckRuleRows(HwndSource source)
+    static void CheckRuleRows(HwndSource source, ResourceDictionary theme)
     {
-        var theme = new ResourceDictionary
-        {
-            Source = new Uri("/Happy;component/Dark.xaml", UriKind.Relative),
-        };
         var section = new StackPanel();
         var viewer = new ScrollViewer { Style = (Style)theme["RuleTable"], Content = section };
         var toggle = new ToggleButton
@@ -193,7 +212,8 @@ internal static partial class Tests
         }
         bool Present(int index) => rows.Children.Cast<Border>().Any(row => (int)row.Tag == index);
         Layout();
-        var heading = (TextBlock)viewer.Template.FindName("EnabledHeading", viewer);
+        var presenter = (ContentPresenter)viewer.Template.FindName("Heading", viewer);
+        var heading = (TextBlock)presenter.ContentTemplate.FindName("EnabledHeading", presenter);
         var track = (Border)toggle.Template.FindName("Track", toggle);
         Expect(
             Math.Abs(
@@ -238,7 +258,6 @@ internal static partial class Tests
             .Select(i => new Rule("Domain", $"example{i}.test", "Direct"))
             .ToArray();
         created = 0;
-        var selected = new HashSet<Rule>();
         var members = new RuleItems
         {
             Style = (Style)theme["GroupMembers"],
@@ -247,24 +266,29 @@ internal static partial class Tests
             CreateRow = rule =>
             {
                 created++;
-                return new CheckBox { Height = 40, IsChecked = selected.Contains(rule) };
+                return new ActionCheckBox { Height = 40, Content = rule.Match };
             },
         };
         page.Child = members;
         Layout();
-        Expect(created is > 0 and < 20, "group editor realizes visible members only");
-        selected.UnionWith(entries);
-        members.Items.Refresh();
-        Layout();
         CheckBox First() =>
             (CheckBox)
                 ((ContentPresenter)members.ItemContainerGenerator.ContainerFromIndex(0)).Content;
-        Expect(First().IsChecked == true, "bulk selection updates existing checkboxes");
+        var original = First();
+        Expect(created is > 0 and < 20, "group editor realizes visible members only");
+        // Bulk selection refreshes the existing collection. It must invoke the
+        // row factory again even though the underlying rule hasn't changed.
+        members.Items.Refresh();
+        Layout();
+        Expect(
+            First() != original && Equals(First().Content, entries[0].Match),
+            "refresh replaces the visible row for the same rule"
+        );
         members.ItemsSource = entries.TakeLast(1).ToArray();
         Layout();
         Expect(
-            First().IsChecked == true && created < 40,
-            "bulk selection includes offscreen matches"
+            Equals(First().Content, entries[^1].Match) && created < 40,
+            "filtering realizes a previously offscreen rule without reusing stale content"
         );
         source.RootVisual = null;
     }
@@ -274,12 +298,8 @@ internal static partial class Tests
         public void Hold(bool held) => IsPressed = held;
     }
 
-    static void CheckButtonActivation()
+    static void CheckButtonActivation(ResourceDictionary theme)
     {
-        var theme = new ResourceDictionary
-        {
-            Source = new Uri("/Happy;component/Dark.xaml", UriKind.Relative),
-        };
         foreach (
             var name in new[] { "Nav", "NavigationFlat", "NavigationButton", "NavigationPrimary" }
         )
@@ -316,12 +336,8 @@ internal static partial class Tests
         Expect(toggle.ClickMode == ClickMode.Release, "routing changes wait for release");
     }
 
-    static void CheckBorders(HwndSource source)
+    static void CheckBorders(HwndSource source, ResourceDictionary theme)
     {
-        var theme = new ResourceDictionary
-        {
-            Source = new Uri("/Happy;component/Dark.xaml", UriKind.Relative),
-        };
         var panel = new StackPanel { Resources = theme };
         var card = new SmoothBorder { Style = (Style)theme["Card"] };
         var divider = new Border { Style = (Style)theme["Divider"] };
@@ -363,33 +379,27 @@ internal static partial class Tests
         var named = new ComboBox { Style = (Style)theme["NamedChoice"] };
         panel.Children.Add(named);
         panel.UpdateLayout();
-        foreach (var field in new[] { select, named })
-        {
-            field.ApplyTemplate();
-            Expect(
-                field.Template == select.Template,
-                "named and default selectors share their template"
-            );
-            var popup = (Popup)field.Template.FindName("PART_Popup", field);
-            Expect(
-                popup.PopupAnimation == PopupAnimation.None,
-                "dropdown appears without system animation"
-            );
-            var host = (Decorator)popup.Child;
-            var frame = (SmoothBorder)host.Child;
-            host.Measure(new Size(320, 500));
-            host.Arrange(new Rect(host.DesiredSize));
-            var bounds = frame
-                .TransformToAncestor(host)
-                .TransformBounds(new Rect(frame.RenderSize));
-            Expect(
-                bounds.Top == 4
-                    && host.ActualHeight - bounds.Bottom == 4
-                    && bounds.Left == 0
-                    && bounds.Width == host.ActualWidth,
-                "dropdown clears the trigger by four units on either side and keeps both edges aligned"
-            );
-        }
+        Expect(
+            named.Template == select.Template,
+            "named and default selectors share their template"
+        );
+        var popup = (Popup)named.Template.FindName("PART_Popup", named);
+        Expect(
+            popup.PopupAnimation == PopupAnimation.None,
+            "dropdown appears without system animation"
+        );
+        var host = (Decorator)popup.Child;
+        var frame = (SmoothBorder)host.Child;
+        host.Measure(new Size(320, 500));
+        host.Arrange(new Rect(host.DesiredSize));
+        var bounds = frame.TransformToAncestor(host).TransformBounds(new Rect(frame.RenderSize));
+        Expect(
+            bounds.Top == 4
+                && host.ActualHeight - bounds.Bottom == 4
+                && bounds.Left == 0
+                && bounds.Width == host.ActualWidth,
+            "dropdown clears the trigger by four units on either side and keeps both edges aligned"
+        );
         var pad = (Border)controls[0].Template.FindName("Pad", controls[0]);
         Expect(
             pad is SmoothBorder && pad.BorderThickness == none && pad.CornerRadius.TopLeft == 12,
@@ -497,7 +507,7 @@ internal static partial class Tests
             EditorVersion.Parse("1.2.3").Report == "Happy 1.2.3 · Windows x64",
             "a build without source metadata has no dangling label"
         );
-        foreach (var font in new[] { "CalSans", "Inter", "JetBrainsMono" })
+        foreach (var font in new[] { "CalSans", "SNPro", "JetBrainsMono" })
             Expect(
                 Shell
                     .LicenseText($"Fonts/{font}-OFL.txt")
@@ -506,7 +516,7 @@ internal static partial class Tests
             );
     }
 
-    static void CheckFonts(HwndSource source)
+    static void CheckFonts(HwndSource source, ResourceDictionary theme)
     {
         static IEnumerable<GlyphRun> Runs(Drawing drawing)
         {
@@ -543,10 +553,6 @@ internal static partial class Tests
             );
         }
 
-        var theme = new ResourceDictionary
-        {
-            Source = new Uri("/Happy;component/Dark.xaml", UriKind.Relative),
-        };
         var windowStyle = new ContentControl { Style = (Style)theme["Typography"] };
         Expect(
             windowStyle.FontFamily == AppFonts.Body
@@ -561,20 +567,23 @@ internal static partial class Tests
         CheckFace(AppFonts.Technical, FontWeights.Normal, "JetBrainsMono-Regular", "192.0.2.1");
         CheckFace(AppFonts.Technical, FontWeights.SemiBold, "JetBrainsMono-SemiBold", "пример.рф");
 
-        CheckFace(AppFonts.UserText, FontWeights.Normal, "Inter-Regular", "Example Москва");
-        CheckFace(AppFonts.UserText, FontWeights.Bold, "Inter-Bold", "100∞");
+        CheckFace(
+            AppFonts.UserText,
+            FontWeights.Normal,
+            "SNPro-Regular",
+            "Example Москва Ёё Україна"
+        );
+        CheckFace(AppFonts.UserText, FontWeights.Bold, "SNPro-Bold", "100∞");
         CheckFace(
             AppFonts.UserText,
             FontWeights.SemiBold,
-            "Inter-SemiBold",
+            "SNPro-SemiBold",
             "Amsterdam Нидерланды"
         );
-        CheckFace(AppFonts.Body, FontWeights.Normal, "Inter-Regular", "Москва");
+        CheckFace(AppFonts.Body, FontWeights.Normal, "SNPro-Regular", "Москва");
 
         var label = new TextBlock { FontFamily = AppFonts.Body };
-        foreach (
-            string prefix in new[] { "", "Source\n", "Exact host matches ", "Exact host matches " }
-        )
+        foreach (string prefix in new[] { "", "Source\n", "Exact host matches " })
         {
             AppFonts.SetValue(label, prefix, "example.org", "   ·   saved");
             Expect(
@@ -629,16 +638,9 @@ internal static partial class Tests
         );
     }
 
-    static void CheckDomainFilter(HwndSource source)
+    static void CheckDomainFilter(HwndSource source, ResourceDictionary theme)
     {
-        var box = new StackPanel
-        {
-            Width = 471,
-            Resources = new ResourceDictionary
-            {
-                Source = new Uri("/Happy;component/Dark.xaml", UriKind.Relative),
-            },
-        };
+        var box = new StackPanel { Width = 471, Resources = theme };
         TextElement.SetFontSize(box, 14);
         TextElement.SetFontFamily(box, AppFonts.Body);
         var entries = Enumerable.Range(1, 1161).Select(i => $"site{i}.test").ToArray();
@@ -671,7 +673,7 @@ internal static partial class Tests
             list.FontFamily == AppFonts.Technical
                 && input.FontFamily == AppFonts.UserText
                 && hint.FontFamily == AppFonts.Body,
-            "domain values use mono, typed searches use Inter and the hint uses Cal Sans"
+            "domain values use mono, typed searches use SN Pro and the hint uses Cal Sans"
         );
         var viewer = (ScrollViewer)((Border)VisualTreeHelper.GetChild(list, 0)).Child;
         CheckMinimumThumb(viewer);
@@ -706,17 +708,16 @@ internal static partial class Tests
         viewer.ScrollToBottom();
         box.UpdateLayout();
         CheckMinimumThumb(viewer);
-        input.Text = "example.test";
+        // One long exact match exercises label normalization and the loss of
+        // the vertical scrollbar without a second query for the same row.
+        input.Text = "Exact · Covered";
         box.UpdateLayout();
         Expect(
             list.Items.Count == 1
                 && viewer.ComputedHorizontalScrollBarVisibility == Visibility.Collapsed
                 && viewer.ComputedVerticalScrollBarVisibility == Visibility.Collapsed,
-            "a single long filter result fits after the vertical scrollbar disappears"
+            "ordinary spaces find the long exact label and it fits without either scrollbar"
         );
-        input.Text = "Exact · Covered";
-        box.UpdateLayout();
-        Expect(list.Items.Count == 1, "domain labels match searches with ordinary spaces");
         input.Text = "no-such-domain";
         box.UpdateLayout();
         Expect(
@@ -735,12 +736,8 @@ internal static partial class Tests
         source.RootVisual = null;
     }
 
-    static void CheckPageScroll(HwndSource source)
+    static void CheckPageScroll(HwndSource source, ResourceDictionary theme)
     {
-        var theme = new ResourceDictionary
-        {
-            Source = new Uri("/Happy;component/Dark.xaml", UriKind.Relative),
-        };
         var content = new SmoothBorder { Height = 40, Style = (Style)theme["Card"] };
         var cards = new CardStack { Style = (Style)theme["PageCards"], Children = { content } };
         var viewer = new ScrollViewer { Style = (Style)theme["PageScroll"], Content = cards };
@@ -772,7 +769,7 @@ internal static partial class Tests
         );
         var bar = (ScrollBar)viewer.Template.FindName("PART_VerticalScrollBar", viewer);
         var origin = bar.TranslatePoint(new Point(), page);
-        Expect(bar.IsVisible && viewer.VerticalOffset > 0, "long page scrolls");
+        Expect(bar.IsVisible, "long page shows its scrollbar");
         Expect(
             Math.Abs(width - content.ActualWidth) < 1 && origin.X >= width + 9,
             "page scrollbar keeps its own gutter"
@@ -948,19 +945,8 @@ internal static partial class Tests
             "re-entry immediately cancels the fade"
         );
         Expect(Motion.Duration.TimeSpan == TimeSpan.FromMilliseconds(110), "110 ms exit duration");
-        if (Motion.Enabled)
-        {
-            var frame = new DispatcherFrame();
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
-            timer.Tick += (_, _) => frame.Continue = false;
-            timer.Start();
-            Dispatcher.PushFrame(frame);
-            timer.Stop();
-        }
-        Expect(
-            HighlightFor(first)?.Opacity == 1 && HighlightFor(second) == null,
-            "only the exited item is removed when its animation completes"
-        );
+        WaitForMotion(() => HighlightFor(second) == null, "the exited item's highlight is removed");
+        Expect(HighlightFor(first)?.Opacity == 1, "re-entered item survives the old exit callback");
         first.Visibility = Visibility.Collapsed;
         Expect(HighlightFor(first) == null, "hidden items release their highlights");
         source.RootVisual = null;

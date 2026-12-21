@@ -17,6 +17,7 @@
     <Setter Property="FocusVisualStyle" Value="{x:Null}" />
   </Style>
   <SolidColorBrush x:Key="DangerText" Color="#FF998A" />
+  <SolidColorBrush x:Key="DirectText" Color="#A3C7FF" />
   <SolidColorBrush x:Key="DangerFill" Color="#352422" />
   <SolidColorBrush x:Key="DangerButton" Color="#A33930" />
   <SolidColorBrush x:Key="Ink" Color="#F4F4F5" />
@@ -405,6 +406,21 @@
   </Style>
   <!-- The fixed heading and scrolling rows share one continuous inner curve. -->
   <Style x:Key="RuleTable" TargetType="ScrollViewer" BasedOn="{StaticResource PageScroll}">
+    <Style.Resources>
+      <DataTemplate x:Key="TableHeading">
+        <Grid Margin="{x:Static local:BorderMetrics.RuleHeadingInset}">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition />
+            <ColumnDefinition Width="{x:Static local:BorderMetrics.RouteColumn}" />
+            <ColumnDefinition Width="{x:Static local:BorderMetrics.EnabledColumn}" />
+            <ColumnDefinition Width="Auto" MinWidth="{x:Static local:BorderMetrics.RuleActionsMinWidth}" SharedSizeGroup="RuleActions" />
+          </Grid.ColumnDefinitions>
+          <TextBlock Text="{local:Ui 'Group / Match'}" Style="{StaticResource Meta}" />
+          <TextBlock Grid.Column="1" Text="{local:Ui 'Route'}" Style="{StaticResource Meta}" />
+          <TextBlock x:Name="EnabledHeading" Grid.Column="2" Text="{local:Ui 'Enabled'}" Margin="{x:Static local:BorderMetrics.EnabledHeadingInset}" HorizontalAlignment="Left" Style="{StaticResource Meta}" />
+        </Grid>
+      </DataTemplate>
+    </Style.Resources>
     <Setter Property="Grid.IsSharedSizeScope" Value="True" />
     <Setter Property="VerticalAlignment" Value="Top" />
     <Setter Property="Margin" Value="{x:Static local:BorderMetrics.PageBottom}" />
@@ -423,17 +439,7 @@
                   <RowDefinition Height="Auto" />
                   <RowDefinition />
                 </Grid.RowDefinitions>
-                <Grid Margin="{x:Static local:BorderMetrics.RuleHeadingInset}">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition />
-                    <ColumnDefinition Width="{x:Static local:BorderMetrics.RouteColumn}" />
-                    <ColumnDefinition Width="{x:Static local:BorderMetrics.EnabledColumn}" />
-                    <ColumnDefinition Width="Auto" MinWidth="{x:Static local:BorderMetrics.RuleActionsMinWidth}" SharedSizeGroup="RuleActions" />
-                  </Grid.ColumnDefinitions>
-                  <TextBlock Text="{local:Ui 'Group / Match'}" Style="{StaticResource Meta}" />
-                  <TextBlock Grid.Column="1" Text="{local:Ui 'Route'}" Style="{StaticResource Meta}" />
-                  <TextBlock x:Name="EnabledHeading" Grid.Column="2" Text="{local:Ui 'Enabled'}" Margin="{x:Static local:BorderMetrics.EnabledHeadingInset}" HorizontalAlignment="Left" Style="{StaticResource Meta}" />
-                </Grid>
+                <ContentPresenter x:Name="Heading" ContentTemplate="{DynamicResource TableHeading}" />
                 <Border Grid.Row="1" Style="{StaticResource Divider}" />
                 <ScrollContentPresenter Grid.Row="2" x:Name="PART_ScrollContentPresenter" Content="{TemplateBinding Content}" />
               </local:CardInterior>
@@ -547,6 +553,7 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style TargetType="local:ActionCheckBox" BasedOn="{StaticResource {x:Type CheckBox}}" />
   <!-- List frames already inset the rows and scrollbar together. Keep the full
        10 px hit target, with all 4 transparent pixels facing the items. -->
   <Style x:Key="ListScroll" TargetType="ScrollViewer">
@@ -580,7 +587,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ListBox">
-          <local:SmoothBorder Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12" Padding="{TemplateBinding Padding}">
+          <local:SmoothBorder Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{x:Static local:BorderMetrics.ControlCorner}" Padding="{TemplateBinding Padding}">
             <ScrollViewer Style="{StaticResource ListScroll}" Focusable="False">
               <ItemsPresenter />
             </ScrollViewer>
@@ -589,20 +596,28 @@
       </Setter.Value>
     </Setter>
   </Style>
-  <Style TargetType="ListBoxItem" BasedOn="{StaticResource Interactive}">
+  <!-- A full-row control puts ListItemPadding inside its own hit area. Plain rows
+       apply the same inset directly to the shared highlight surface. -->
+  <Style x:Key="ListRow" TargetType="ListBoxItem" BasedOn="{StaticResource Interactive}">
     <Setter Property="local:Hover.Kind" Value="Item" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="#CECED3" />
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="VerticalContentAlignment" Value="Stretch" />
+    <Setter Property="Padding" Value="0" />
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ListBoxItem">
-          <local:SmoothBorder CornerRadius="14" Background="{TemplateBinding Background}" Padding="12,9" Margin="0,1">
-            <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="False" />
+          <local:SmoothBorder CornerRadius="14" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" Margin="{x:Static local:BorderMetrics.ListItemMargin}">
+            <ContentPresenter VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="False" />
           </local:SmoothBorder>
         </ControlTemplate>
       </Setter.Value>
     </Setter>
+  </Style>
+  <Style TargetType="ListBoxItem" BasedOn="{StaticResource ListRow}">
+    <Setter Property="Padding" Value="{x:Static local:BorderMetrics.ListItemPadding}" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
     <Style.Triggers>
       <Trigger Property="IsSelected" Value="True">
         <Setter Property="Background" Value="{StaticResource SelectedFill}" />
@@ -617,18 +632,17 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ComboBoxItem">
-          <local:SmoothBorder Padding="12,9" Background="{TemplateBinding Background}" CornerRadius="{x:Static local:BorderMetrics.ControlCorner}" Margin="0,1">
+          <local:SmoothBorder Padding="{x:Static local:BorderMetrics.ListItemPadding}" Background="{TemplateBinding Background}" CornerRadius="{x:Static local:BorderMetrics.ControlCorner}" Margin="{x:Static local:BorderMetrics.ListItemMargin}">
             <ContentPresenter />
           </local:SmoothBorder>
         </ControlTemplate>
       </Setter.Value>
     </Setter>
     <Style.Triggers>
+      <!-- Pointer navigation can leave focus on a different option. Hover owns
+           the transient fill and FocusCues draws the keyboard outline. -->
       <Trigger Property="IsSelected" Value="True">
         <Setter Property="Background" Value="{StaticResource SelectedFill}" />
-      </Trigger>
-      <Trigger Property="IsKeyboardFocusWithin" Value="True">
-        <Setter Property="Background" Value="{StaticResource SelectedHover}" />
       </Trigger>
     </Style.Triggers>
   </Style>
@@ -680,8 +694,14 @@
         </ControlTemplate>
       </Setter.Value>
     </Setter>
+    <Style.Triggers>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Opacity" Value=".6" />
+      </Trigger>
+    </Style.Triggers>
   </Style>
   <Style TargetType="ComboBox" BasedOn="{StaticResource Select}" />
+  <Style TargetType="local:ChoiceBox" BasedOn="{StaticResource Select}" />
   <DataTemplate x:Key="ServerName">
     <DockPanel>
       <TextBlock DockPanel.Dock="Right" Margin="10,0,0,0" Foreground="{StaticResource AccentText}" Text="{Binding Delay}" ToolTip="{Binding Hint}" />

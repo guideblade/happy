@@ -26,6 +26,7 @@
           <Button x:Name="SecurityTab" Style="{StaticResource Nav}" Content="{local:Ui 'Connection'}" Click="Page" Tag="M12 2 Q16 5 21 5 V11 Q21 19 12 23 Q3 19 3 11 V5 Q8 5 12 2Z M8 12L11 15L16 9" />
           <Border Style="{StaticResource Divider}" Margin="10,11,10,14" />
           <Button x:Name="TestTab" Style="{StaticResource Nav}" Content="{local:Ui 'Tools'}" Click="Page" />
+          <Button x:Name="LogsTab" Style="{StaticResource Nav}" Content="{local:Ui 'Logs'}" Click="Page" />
           <Grid>
             <Button x:Name="SettingsTab" Style="{StaticResource Nav}" Content="{local:Ui 'Settings'}" Click="Page" Tag="M3 5H8 M12 5H21 M3 12H14 M18 12H21 M3 19H6 M10 19H21 M8 5A2 2 0 1 0 12 5A2 2 0 1 0 8 5 M14 12A2 2 0 1 0 18 12A2 2 0 1 0 14 12 M6 19A2 2 0 1 0 10 19A2 2 0 1 0 6 19" />
             <Ellipse x:Name="UpdateIndicator" Fill="{StaticResource Accent}" Width="7" Height="7" HorizontalAlignment="Right" Margin="0,0,14,0" IsHitTestVisible="False" Visibility="Collapsed" />
@@ -178,6 +179,65 @@
               </local:CardStack>
             </ScrollViewer>
           </DockPanel>
+          <DockPanel x:Name="LogsPage" Visibility="Collapsed">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,20,16">
+              <TextBlock x:Name="LogState" DockPanel.Dock="Right" VerticalAlignment="Center" />
+              <TextBlock Text="{local:Ui 'Logs'}" Style="{StaticResource PageTitle}" />
+            </DockPanel>
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,20,12">
+              <Button x:Name="LogClear" DockPanel.Dock="Right" Style="{StaticResource NavigationButton}" Content="{local:Ui 'Clear'}" Click="ClearLogs" />
+              <Button x:Name="LogPause" DockPanel.Dock="Right" Style="{StaticResource NavigationButton}" Margin="0,0,8,0" Click="PauseLogs" />
+              <Grid Margin="0,0,8,0">
+                <TextBox x:Name="LogSearch" TextChanged="FilterLogs" Padding="36,6,10,6" AutomationProperties.Name="{local:Ui 'Search apps, processes or routes'}" />
+                <Path Style="{StaticResource Glyph}" Stroke="#9699B0" IsHitTestVisible="False" Width="14" Height="14" Margin="12,0,0,0" HorizontalAlignment="Left" Data="M17 17L23 23M2 10A8 8 0 1 1 18 10A8 8 0 1 1 2 10" />
+                <TextBlock x:Name="LogHint" Margin="38,0,12,0" IsHitTestVisible="False" Foreground="#999DB1" Text="{local:Ui 'Search apps, processes or routes'}" TextTrimming="CharacterEllipsis" />
+              </Grid>
+            </DockPanel>
+            <local:SmoothBorder x:Name="LogUpgrade" DockPanel.Dock="Top" Style="{StaticResource Card}" Margin="0,0,20,12" Visibility="Collapsed">
+              <DockPanel>
+                <Button x:Name="LogUpdateRouter" DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="UpdateRouter" VerticalAlignment="Center" Margin="16,0,0,0" Content="{local:Ui 'Update router'}" />
+                <StackPanel>
+                  <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Update the router to view logs'}" />
+                  <TextBlock Style="{StaticResource Fine}" Margin="0,5,0,0" Text="{local:Ui 'Windows will ask for permission. Internet access may pause briefly. Lockdown stays on.'}" />
+                </StackPanel>
+              </DockPanel>
+            </local:SmoothBorder>
+            <TextBlock x:Name="LogNotice" DockPanel.Dock="Top" Style="{StaticResource OptionalNote}" Margin="0,0,20,12" />
+            <local:SmoothBorder x:Name="LogChart" Style="{StaticResource Card}" DockPanel.Dock="Bottom" Margin="0,0,20,20">
+              <StackPanel>
+                <DockPanel MinHeight="30">
+                  <Button x:Name="LogLatest" DockPanel.Dock="Right" Style="{StaticResource NavigationButton}" Padding="12,4" Click="FollowLogs" Content="{local:Ui 'Go to latest'}" />
+                  <TextBlock x:Name="LogScale" DockPanel.Dock="Right" Style="{StaticResource Meta}" Margin="12,0" VerticalAlignment="Center"
+                    ToolTip="{local:Ui 'Click to see the previous two minutes. Hold Shift while dragging to select a period. Scroll to move, Ctrl+scroll to zoom.'}" />
+                  <TextBlock x:Name="LogCaption" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap">
+                    <Run x:Name="LogAt" /><Run x:Name="LogTime" Foreground="{StaticResource AccentText}" FontFamily="{x:Static local:AppFonts.Technical}" /><Run x:Name="LogTo" /><Run x:Name="LogEndTime" Foreground="{StaticResource AccentText}" FontFamily="{x:Static local:AppFonts.Technical}" /><Run x:Name="LogVerb" /><Run x:Name="LogCount" Foreground="{StaticResource AccentText}" FontFamily="{x:Static local:AppFonts.Technical}" /><Run x:Name="LogUnit" />
+                  </TextBlock>
+                </DockPanel>
+                <local:LogTimeline x:Name="LogPlot" Height="88" Margin="0,5,0,0" Focusable="True" Cursor="Cross"
+                  AutomationProperties.Name="{local:Ui 'Application timeline'}" />
+              </StackPanel>
+            </local:SmoothBorder>
+            <ScrollViewer x:Name="LogScroll" Style="{StaticResource RuleTable}" Margin="0,0,0,12">
+              <ScrollViewer.Resources>
+                <DataTemplate x:Key="TableHeading">
+                  <Grid Margin="{x:Static local:BorderMetrics.LogHeadingInset}">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="{x:Static local:BorderMetrics.LogAppColumn}" />
+                      <ColumnDefinition Width="{x:Static local:BorderMetrics.LogRouteColumn}" MinWidth="{x:Static local:BorderMetrics.LogRouteMinWidth}" />
+                      <ColumnDefinition Width="{x:Static local:BorderMetrics.LogTimeColumn}" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Style="{StaticResource Meta}" Text="{local:Ui 'Application'}" />
+                    <TextBlock Grid.Column="1" Style="{StaticResource Meta}" Text="{local:Ui 'Route'}" ToolTip="{local:Ui 'The app route comes first. Any different routes recorded for its connections appear below.'}" />
+                    <TextBlock Grid.Column="2" Style="{StaticResource Meta}" HorizontalAlignment="Right" Text="{local:Ui 'Last connection'}" />
+                  </Grid>
+                </DataTemplate>
+              </ScrollViewer.Resources>
+              <StackPanel>
+                <TextBlock x:Name="LogEmpty" Style="{StaticResource OptionalNote}" HorizontalAlignment="Center" Margin="18,24" />
+                <StackPanel x:Name="LogRows" />
+              </StackPanel>
+            </ScrollViewer>
+          </DockPanel>
           <DockPanel x:Name="TestPage" Visibility="Collapsed">
             <DockPanel DockPanel.Dock="Top" Margin="0,0,20,16">
               <local:SmoothBorder DockPanel.Dock="Right" Background="#19191B" BorderBrush="{StaticResource Line}" BorderThickness="{x:Static local:BorderMetrics.All}" CornerRadius="18" Padding="4">
@@ -233,7 +293,7 @@
                       </Grid>
                       <DockPanel>
                         <Button x:Name="SiteButton" Style="{StaticResource NavigationPrimary}" DockPanel.Dock="Right" Content="{local:Ui 'Test website'}" Margin="8,0,0,0" Click="CheckSite" />
-                        <ComboBox x:Name="SiteProfile" Style="{StaticResource NamedChoice}" SelectedValuePath="Key" AutomationProperties.Name="{local:Ui 'VPN route'}" />
+                        <local:ChoiceBox x:Name="SiteProfile" Style="{StaticResource NamedChoice}" SelectedValuePath="Key" AutomationProperties.Name="{local:Ui 'VPN route'}" />
                       </DockPanel>
                       <TextBlock x:Name="SiteResponse" Margin="0,10,0,0" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{StaticResource AccentText}" AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
@@ -248,10 +308,10 @@
               <local:CardStack Style="{StaticResource PageCards}">
                 <local:SmoothBorder Style="{StaticResource Card}" Padding="18,14">
                   <DockPanel>
-                    <ComboBox x:Name="LanguagePicker" DockPanel.Dock="Right" Width="196" AutomationProperties.Name="{local:Ui 'Language'}" FontFamily="{x:Static local:AppFonts.UserText}">
+                    <local:ChoiceBox x:Name="LanguagePicker" DockPanel.Dock="Right" Width="196" AutomationProperties.Name="{local:Ui 'Language'}" FontFamily="{x:Static local:AppFonts.UserText}">
                       <ComboBoxItem Content="English" />
                       <ComboBoxItem Content="Русский" />
-                    </ComboBox>
+                    </local:ChoiceBox>
                     <TextBlock Text="{local:Ui 'Language'}" Style="{StaticResource Title}" VerticalAlignment="Center" />
                   </DockPanel>
                 </local:SmoothBorder>
@@ -268,7 +328,7 @@
                         <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Startup'}" />
                       </StackPanel>
                       <StackPanel Grid.Column="1">
-                        <CheckBox x:Name="OpenAtSignIn" Click="ToggleStartup" Content="{local:Ui 'Start Happy in the tray when I sign in'}" FontWeight="SemiBold" HorizontalAlignment="Left" />
+                        <local:ActionCheckBox x:Name="OpenAtSignIn" Click="ToggleStartup" Content="{local:Ui 'Start Happy in the tray when I sign in'}" FontWeight="SemiBold" HorizontalAlignment="Left" />
                         <TextBlock x:Name="StartupHint" Style="{StaticResource Fine}" Margin="0,6,0,0" />
                       </StackPanel>
                     </Grid>
@@ -292,35 +352,77 @@
                     </Grid>
                   </StackPanel>
                 </local:SmoothBorder>
-                <local:SmoothBorder Style="{StaticResource Card}" Padding="0">
-                  <Grid Style="{StaticResource SettingsRow}">
-                    <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="180" />
-                      <ColumnDefinition />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel>
-                      <StackPanel Style="{StaticResource SettingsHeading}">
-                        <Path Data="M12 2V15M6 9L12 15L18 9M3 15V20Q3 22 5 22H19Q21 22 21 20V15" Stroke="{StaticResource AccentIcon}" Style="{StaticResource Glyph}" Width="16" Height="16" Margin="0,0,9,0" />
-                        <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Updates'}" />
+                <local:SmoothBorder x:Name="LogSettingsCard" Style="{StaticResource Card}" Padding="0">
+                  <StackPanel>
+                    <DockPanel Margin="18,15">
+                      <Button x:Name="DeleteRecordings" DockPanel.Dock="Right" Content="{local:Ui 'Delete recordings'}" Click="DeleteLogFiles" Margin="10,0,0,0" Foreground="{StaticResource DangerText}" />
+                      <Button DockPanel.Dock="Right" Content="{local:Ui 'Open folder'}" Click="OpenLogFolder" Style="{StaticResource NavigationButton}" />
+                      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Style="{StaticResource Glyph}" Stroke="{StaticResource AccentIcon}" Width="16" Height="16" Margin="0,0,9,0" Data="M3 5H21V19H3Z M3 10H21 M8 10V19" />
+                        <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Logs'}" />
                       </StackPanel>
-                      <Button Content="{local:Ui 'Update history'}" Style="{StaticResource NavigationFlat}" Foreground="{StaticResource AccentText}" Click="OpenReleaseHistory" HorizontalAlignment="Left" Margin="16,4,0,0" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1">
-                      <DockPanel>
-                        <Button DockPanel.Dock="Right" x:Name="CheckUpdateButton" Content="{local:Ui 'Check now'}" Margin="8,0,0,0" Click="CheckUpdatesNow" Style="{StaticResource NavigationButton}" />
-                        <ComboBox x:Name="UpdateModePicker" AutomationProperties.Name="{local:Ui 'Updates'}">
-                          <ComboBoxItem Content="{local:Ui 'Manual only'}" />
-                          <ComboBoxItem Content="{local:Ui 'Check automatically'}" />
-                          <ComboBoxItem Content="{local:Ui 'Download automatically'}" />
-                          <ComboBoxItem Content="{local:Ui 'Download and install'}" />
-                        </ComboBox>
-                      </DockPanel>
-                      <DockPanel x:Name="UpdateResult" Margin="0,10,0,0">
-                        <Button DockPanel.Dock="Right" x:Name="UpdateAction" Margin="8,0,0,0" Click="UpdateClicked" Style="{StaticResource NavigationPrimary}" />
-                        <TextBlock x:Name="UpdateStatus" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
-                      </DockPanel>
-                    </StackPanel>
-                  </Grid>
+                    </DockPanel>
+                    <Border Style="{StaticResource Divider}" />
+                    <Grid Margin="43,15,18,15">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" MaxWidth="390" />
+                      </Grid.ColumnDefinitions>
+                      <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                      </Grid.RowDefinitions>
+                      <TextBlock Text="{local:Ui 'Recording mode'}" />
+                      <local:ChoiceBox x:Name="LogModePicker" Grid.Column="1" AutomationProperties.Name="{local:Ui 'Recording mode'}">
+                        <ComboBoxItem Content="{local:Ui 'When Logs opens'}" />
+                        <ComboBoxItem Content="{local:Ui 'Always'}" />
+                        <ComboBoxItem Content="{local:Ui 'Manual'}" />
+                      </local:ChoiceBox>
+                      <TextBlock Grid.Row="1" Margin="0,12,0,0" Text="{local:Ui 'Auto-pause'}" />
+                      <local:ChoiceBox x:Name="LogDelayPicker" Grid.Row="1" Grid.Column="1" Margin="0,12,0,0" MaxDropDownHeight="360" AutomationProperties.Name="{local:Ui 'Auto-pause'}" />
+                    </Grid>
+                    <Border Style="{StaticResource Divider}" />
+                    <Grid Margin="43,15,18,15">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" MaxWidth="390" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Text="{local:Ui 'Keep recordings'}" />
+                      <local:ChoiceBox x:Name="LogRetentionPicker" Grid.Column="1" MaxDropDownHeight="360" AutomationProperties.Name="{local:Ui 'Keep recordings'}" />
+                    </Grid>
+                  </StackPanel>
+                </local:SmoothBorder>
+                <local:SmoothBorder Style="{StaticResource Card}" Padding="0">
+                  <StackPanel>
+                    <DockPanel Margin="18,15">
+                      <Button DockPanel.Dock="Right" x:Name="CheckUpdateButton" Content="{local:Ui 'Check now'}" Margin="10,0,0,0" Click="CheckUpdatesNow" Style="{StaticResource NavigationButton}" VerticalAlignment="Center" />
+                      <Button DockPanel.Dock="Right" Content="{local:Ui 'Update history'}" Style="{StaticResource NavigationFlat}" Foreground="{StaticResource AccentText}" Click="OpenReleaseHistory" VerticalAlignment="Center" />
+                      <StackPanel VerticalAlignment="Center">
+                        <StackPanel Style="{StaticResource SettingsHeading}">
+                          <Path Data="M12 2V15M6 9L12 15L18 9M3 15V20Q3 22 5 22H19Q21 22 21 20V15" Stroke="{StaticResource AccentIcon}" Style="{StaticResource Glyph}" Width="16" Height="16" Margin="0,0,9,0" />
+                          <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Updates'}" />
+                        </StackPanel>
+                        <DockPanel x:Name="UpdateResult" Margin="25,5,10,0">
+                          <Button DockPanel.Dock="Right" x:Name="UpdateAction" Margin="8,0,0,0" Click="UpdateClicked" Style="{StaticResource NavigationPrimary}" />
+                          <TextBlock x:Name="UpdateStatus" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+                        </DockPanel>
+                      </StackPanel>
+                    </DockPanel>
+                    <Border Style="{StaticResource Divider}" />
+                    <Grid Margin="43,15,18,15">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" MaxWidth="390" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Text="{local:Ui 'Update mode'}" />
+                      <local:ChoiceBox Grid.Column="1" x:Name="UpdateModePicker" AutomationProperties.Name="{local:Ui 'Update mode'}">
+                        <ComboBoxItem Content="{local:Ui 'Manual only'}" />
+                        <ComboBoxItem Content="{local:Ui 'Check automatically'}" />
+                        <ComboBoxItem Content="{local:Ui 'Download automatically'}" />
+                        <ComboBoxItem Content="{local:Ui 'Download and install'}" />
+                      </local:ChoiceBox>
+                    </Grid>
+                  </StackPanel>
                 </local:SmoothBorder>
                 <local:SmoothBorder Style="{StaticResource Card}" Padding="18,16">
                   <DockPanel>
@@ -423,7 +525,7 @@
                         <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'DNS and browser'}" />
                       </StackPanel>
                       <StackPanel Grid.Column="1">
-                        <CheckBox x:Name="Remember" Click="ToggleCache" Content="{local:Ui 'Remember temporary addresses across sessions'}" FontWeight="SemiBold" />
+                        <local:ActionCheckBox x:Name="Remember" Click="ToggleCache" Content="{local:Ui 'Remember temporary addresses across sessions'}" FontWeight="SemiBold" />
                         <Button x:Name="ClearMap" Margin="0,10,0,0" Content="{local:Ui 'Clear address cache'}" HorizontalAlignment="Left" Click="ClearCache" />
                       </StackPanel>
                     </Grid>

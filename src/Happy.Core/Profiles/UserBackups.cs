@@ -16,6 +16,8 @@ internal static class UserBackups
         "domain-checks.bin",
         "language.txt",
         "accent.txt",
+        "log-retention.txt",
+        "log-recording.txt",
         "usage.json",
         @"Updates\mode.txt",
         @"Updates\hide-release-notes.txt",

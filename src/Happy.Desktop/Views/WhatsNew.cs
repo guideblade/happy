@@ -68,7 +68,7 @@ public partial class Shell
             card.Margin = new Thickness(0, BorderMetrics.CardGap, 0, 0);
             box.Children.Add(card);
         }
-        var hide = new CheckBox
+        var hide = new ActionCheckBox
         {
             Content = Tr("Don’t show again"),
             IsChecked = ReleaseNotes.PopupDisabled(AppUpdates.Folder),

@@ -88,23 +88,20 @@ internal static partial class Tests
         );
     }
 
-    static void CheckLanguage(HwndSource source)
+    static void CheckLanguage(HwndSource source, ResourceDictionary theme)
     {
+        // Vary one guard at a time. Inactive and unstable states must still
+        // reject an otherwise actionable pending change.
         Expect(
-            !Shell.CanApply("OFF", "", false, false)
-                && !Shell.CanApply("ON", "READY", false, false)
-                && !Shell.CanApply("ON", "DIRECT", false, false)
-                && !Shell.CanApply("ERROR", "", false, false)
-                && Shell.CanApply("ON", "READY", true, false)
+            Shell.CanApply("ON", "READY", true, false)
                 && Shell.CanApply("ON", "DIRECT", true, false)
                 && Shell.CanApply("TRIAL", "READY", true, false)
                 && Shell.CanApply("ON", "READY", false, true)
-                && !Shell.CanApply("ON", "WAIT", false, false)
-                && !Shell.CanApply("ON", "WAIT", true, false)
-                && !Shell.CanApply("TRIAL", "WAIT", true, false)
-                && !Shell.CanApply("SEALED", "", false, false)
-                && !Shell.CanApply("STALE", "", true, false),
-            "only offer Apply for changes or a DNS upgrade on a stable connection"
+                && !Shell.CanApply("ON", "READY", false, false)
+                && !Shell.CanApply("ON", "READY", true, false, updating: true)
+                && !Shell.CanApply("STALE", "READY", true, false)
+                && !Shell.CanApply("TRIAL", "WAIT", true, false),
+            "Apply requires a change or DNS upgrade on a stable connection outside an update"
         );
 
         var path = Path.Combine(Path.GetTempPath(), $"happy-language-{Guid.NewGuid():N}.txt");
@@ -156,10 +153,6 @@ internal static partial class Tests
             );
             current.Set(false);
             var tray = new TrayMenu();
-            var theme = new ResourceDictionary
-            {
-                Source = new Uri("/Happy;component/Dark.xaml", UriKind.Relative),
-            };
             var toggle = new ToggleButton { Style = (Style)theme["GroupSwitch"] };
             source.RootVisual = toggle;
             toggle.UpdateLayout();

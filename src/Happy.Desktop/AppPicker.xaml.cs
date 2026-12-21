@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -156,7 +157,7 @@ public partial class AppPicker : UserControl
     bool IsRelated(Choice choice) =>
         !choice.Picked && selected.Any(x => AppCatalog.Related(entries[x].Entry, choice.Entry));
 
-    void ShowResults()
+    void ShowResults(bool fromTop = false)
     {
         if (Results == null)
             return;
@@ -171,15 +172,29 @@ public partial class AppPicker : UserControl
             .Search(pool.Select(c => c.Entry), Search.Text)
             .Select(x => entries[x.File])
             .ToArray();
+        // Only the view moves when a box is checked. Keep the catalog ranking within
+        // each group and preserve the order of the paths returned by Matches().
+        for (int i = 0; i < choices.Length; i++)
+            choices[i].SearchRank = i;
+        if (fromTop)
+            Results.SelectedIndex = -1;
         var prior = Results.SelectedItem as Choice;
-        Results.ItemsSource = choices;
+        var view = new ListCollectionView(choices);
+        using (view.DeferRefresh())
+        {
+            view.SortDescriptions.Add(new(nameof(Choice.Picked), ListSortDirection.Descending));
+            view.SortDescriptions.Add(new(nameof(Choice.SearchRank), ListSortDirection.Ascending));
+            view.IsLiveSorting = true;
+        }
+        Results.ItemsSource = view;
         if (choices.Length > 0)
         {
             if (prior != null && choices.Contains(prior))
                 Results.SelectedItem = prior;
             else if (Search.Text.Length > 0)
                 Results.SelectedIndex = 0;
-            Results.ScrollIntoView(Results.SelectedItem ?? choices[0]);
+            if (fromTop)
+                Results.ScrollIntoView(Results.Items[0]);
         }
         Empty.Text =
             choices.Length > 0 ? ""
@@ -216,7 +231,7 @@ public partial class AppPicker : UserControl
         if (Results == null)
             return;
         UpdateSelection();
-        ShowResults();
+        ShowResults(fromTop: true);
     }
 
     void SearchChanged(object sender, TextChangedEventArgs e)
@@ -226,8 +241,7 @@ public partial class AppPicker : UserControl
         bool typed = Search.Text.Length > 0;
         Hint.Visibility = typed ? Visibility.Collapsed : Visibility.Visible;
         ResetSearch.Visibility = typed ? Visibility.Visible : Visibility.Collapsed;
-        Results.SelectedIndex = -1;
-        ShowResults();
+        ShowResults(fromTop: true);
     }
 
     void ClearSearch(object sender, RoutedEventArgs e)
@@ -461,6 +475,8 @@ public partial class AppPicker : UserControl
         : INotifyPropertyChanged
     {
         public AppEntry Entry => entry;
+        public override string ToString() => Entry.Description;
+        public int SearchRank { get; set; }
         public string Detail =>
             Entry.Folder.Length == 0 ? Entry.Exe + Tr("  ·  All locations") : Entry.Detail;
         public string Status => route.Name == null ? Tr(Entry.Badge) : Tr("Rule · ");

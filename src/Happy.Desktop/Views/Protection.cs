@@ -290,6 +290,7 @@ public partial class Shell
         Setup.IsEnabled = !busy && idle;
         Start.IsEnabled = !busy && idle && policy.Profiles.ContainsKey(policy.DefaultRoute);
         Keep.IsEnabled = !busy && trial && !pending && s.State == "READY";
+        LogUpdateRouter.IsEnabled = !busy && s.Mode == "ON" && s.State is "READY" or "DIRECT";
         dnsUpgrade = upgrade;
         bool applicable = CanApply(s.Mode, s.State, pending, upgrade, updating);
         Apply.Visibility = applicable ? Visibility.Visible : Visibility.Collapsed;
@@ -304,6 +305,9 @@ public partial class Shell
     {
         if (busy)
             return;
+        string previous =
+            action == "apply" && logMonitor?.State == TrafficState.Live ? Machine.State().Rev : "";
+        var started = logClock();
         busy = true;
         if (action is "apply" or "dns-update")
         {
@@ -362,6 +366,7 @@ public partial class Shell
                 {
                     if (await RuleClient.TryUpdate(policy, "apply"))
                     {
+                        LogRulesApplied(previous, id, started);
                         Say(Tr("Rules applied. New connections use the updated routes."));
                         return;
                     }
@@ -381,8 +386,14 @@ public partial class Shell
                     : approval
             );
             await Machine.Request(action);
+            if (action == "router-update")
+            {
+                Say(Tr("Router updated."));
+                return;
+            }
             if (action == "apply")
             {
+                LogRulesApplied(previous, id, started);
                 if (Notice.Text == approval)
                     Motion.Dismiss(MessageBoxBar);
                 return;

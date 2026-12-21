@@ -31,7 +31,7 @@ internal static partial class Tests
         p.Feeds[key] = feed;
         feed.Updated = now.AddHours(-2);
         Expect(
-            feed.RefreshHours == -1 && feed.Due(now.AddHours(22)),
+            feed.RefreshHours == -1 && !feed.Due(now) && feed.Due(now.AddHours(22)),
             "new imports refresh daily by default"
         );
         feed.Details = new SubscriptionInfo { IntervalHours = 2 };
@@ -49,10 +49,6 @@ internal static partial class Tests
         feed.RefreshHours = 3;
         Expect(!feed.Due(now) && feed.Due(now.AddHours(1)), "fixed refresh interval");
         feed.RefreshHours = -1;
-        Expect(
-            !feed.Due(now) && feed.Due(now.AddHours(22)),
-            "missing provider interval falls back to a day"
-        );
         feed.Details = new SubscriptionInfo { IntervalHours = 1 };
         Expect(
             feed.Due(now) && p.Scope == scope && Engine.Revision(p) == revision,
@@ -101,6 +97,8 @@ internal static partial class Tests
 
     sealed class TestResponse(HttpStatusCode status) : HttpMessageHandler
     {
+        public TimeSpan HeaderWait { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken token
@@ -111,7 +109,13 @@ internal static partial class Tests
                     && request.RequestUri?.AbsoluteUri == "https://www.gstatic.com/generate_204",
                 "fixed HTTPS latency target"
             );
-            await Task.Delay(40, token);
+            if (status == HttpStatusCode.NoContent)
+            {
+                var start = Stopwatch.GetTimestamp();
+                // The successful request must include measurable time waiting for headers.
+                await Task.Delay(10, token);
+                HeaderWait = Stopwatch.GetElapsedTime(start);
+            }
             return new HttpResponseMessage(status);
         }
     }
@@ -134,24 +138,24 @@ internal static partial class Tests
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = limit.Token;
-        using (var client = new HttpClient(new TestResponse(HttpStatusCode.NoContent)))
-            Expect(
-                await VpnLatency.Request(client, token) >= TimeSpan.FromMilliseconds(25),
-                "time includes waiting for HTTP response headers"
-            );
         foreach (
             var status in new[]
             {
+                HttpStatusCode.NoContent,
                 HttpStatusCode.Redirect,
                 HttpStatusCode.OK,
                 HttpStatusCode.BadGateway,
             }
         )
         {
-            using var client = new HttpClient(new TestResponse(status));
+            var handler = new TestResponse(status);
+            using var client = new HttpClient(handler);
+            var elapsed = await VpnLatency.Request(client, token);
             Expect(
-                await VpnLatency.Request(client, token) == null,
-                "unexpected HTTP response never gets a score"
+                status == HttpStatusCode.NoContent
+                    ? elapsed > TimeSpan.Zero && elapsed >= handler.HeaderWait
+                    : elapsed == null,
+                $"only a 204 scores the full wait for HTTP headers ({status})"
             );
         }
         using var first = new TcpListener(IPAddress.Loopback, 0);
@@ -165,16 +169,17 @@ internal static partial class Tests
         Policy policy = new();
         string key = policy.Put(null, "First", Payload(port));
         string other = policy.Put(null, "Second", Payload(otherPort));
-        var target = Profile.Parse(policy.Profiles[key], key);
+        var targetData = policy.Profiles[key];
+        var target = Profile.Parse(targetData, key);
         var another = policy.Profiles[other];
         var feed = new Subscription
         {
             Nodes =
             [
-                new Node { Data = policy.Profiles[key] },
-                new Node { Data = policy.Profiles[key].Replace("ping.test", "second.test") },
-                new Node { Data = policy.Profiles[other] },
-                new Node { Data = policy.Profiles[other] },
+                new Node { Data = targetData },
+                new Node { Data = targetData.Replace("ping.test", "second.test") },
+                new Node { Data = another },
+                new Node { Data = another },
             ],
         };
         policy.Feeds[key] = feed;
@@ -189,14 +194,9 @@ internal static partial class Tests
                     .Router.Contains(gateway.Password),
             "no ping listener in paused or isolated configurations"
         );
-        string trusted = string.Join(
-            '\n',
-            Engine.Revision(policy),
-            active.Router,
-            paused.Router,
-            ""
-        );
-        var update = RuleClient.Prepare(policy, "apply", Engine.Revision(policy));
+        var revision = Engine.Revision(policy);
+        string trusted = string.Join('\n', revision, active.Router, paused.Router, "");
+        var update = RuleClient.Prepare(policy, "apply", revision);
         var changed = (
             update with
             {
@@ -220,23 +220,28 @@ internal static partial class Tests
             "only an authenticated loopback socket"
         );
         using var process = Engine.Run(router.ToJsonString(), false);
+        // The service configuration emits per-connection decisions. Drain both
+        // handles just as Guard does so the router never waits on a full pipe.
+        process.BeginErrorReadLine();
+        process.BeginOutputReadLine();
         try
         {
             using var client = new TcpClient();
-            for (int i = 0; ; i++)
+            // Connecting before the Windows listener binds can stall for seconds.
+            var endpoint = new IPEndPoint(IPAddress.Loopback, gateway.Port);
+            using (var startup = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                try
+                startup.CancelAfter(TimeSpan.FromSeconds(8));
+                var network = IPGlobalProperties.GetIPGlobalProperties();
+                while (!network.GetActiveTcpListeners().Contains(endpoint))
                 {
-                    await client.ConnectAsync(IPAddress.Loopback, gateway.Port, token);
-                    break;
+                    if (process.HasExited)
+                        throw new Exception($"Ping gateway exited with code {process.ExitCode}.");
+                    await Task.Delay(25, startup.Token);
                 }
-                catch (SocketException) when (i < 20 && !process.HasExited)
-                {
-                    await Task.Delay(50, token);
-                }
+                await client.ConnectAsync(endpoint, startup.Token);
             }
             var ready = new ServerPing.Session("ON", "READY", gateway, false);
-            var targetData = policy.Profiles[key];
             Task<ServerPing.Result> Ping(string payload, string state = "READY") =>
                 ServerPing.MeasureAsync(key, payload, ready with { State = state }, token);
             Expect(
@@ -244,21 +249,13 @@ internal static partial class Tests
                 "no direct fallback while paused"
             );
             Expect(
-                (await Ping(targetData, "WAIT")).Elapsed == null,
+                (await Ping(targetData, "WAIT")).Reason == ServerPing.Failure.Connecting,
                 "no direct fallback while waiting"
             );
+            var missing = ready with { Gateway = null };
             Expect(
-                (
-                    await ServerPing.MeasureAsync(
-                        key,
-                        targetData,
-                        ready with
-                        {
-                            Gateway = null,
-                        },
-                        token
-                    )
-                ).Reason == ServerPing.Failure.ApplyFirst,
+                (await ServerPing.MeasureAsync(key, targetData, missing, token)).Reason
+                    == ServerPing.Failure.ApplyFirst,
                 "missing listener never measures a local tunnel"
             );
             // Even with valid authentication a caller cannot supply an arbitrary destination.
@@ -353,14 +350,13 @@ internal static partial class Tests
                     "website check negotiates TLS over selected approved VPN transport"
                 );
                 check.Cancel();
-                connection.Dispose();
+                // Keep the peer open so only cancellation can unblock the probe.
                 try
                 {
                     await attempt;
                     throw new Exception("cancelled probe unexpectedly succeeded");
                 }
-                catch (OperationCanceledException) { }
-                catch (System.Net.Http.HttpRequestException) { }
+                catch (OperationCanceledException e) when (e.CancellationToken == check.Token) { }
             }
             first.Stop();
             Expect(
@@ -401,18 +397,10 @@ internal static partial class Tests
             "distinguish another VPN gateway from local and private interfaces"
         );
         var off = new ServerPing.Session("OFF", "", null, false);
+        var conflict = off with { OtherTunnel = true };
         Expect(
-            (
-                await ServerPing.MeasureAsync(
-                    other,
-                    another,
-                    off with
-                    {
-                        OtherTunnel = true,
-                    },
-                    token
-                )
-            ).Reason == ServerPing.Failure.OtherTunnel
+            (await ServerPing.MeasureAsync(other, another, conflict, token)).Reason
+                == ServerPing.Failure.OtherTunnel
                 && !second.Pending(),
             "identify a conflicting tunnel before dialing"
         );

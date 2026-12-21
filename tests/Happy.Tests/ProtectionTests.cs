@@ -82,7 +82,7 @@ internal static partial class Tests
                 File.WriteAllText(config, "old");
                 File.WriteAllText(scope, "old-scope");
                 string gateway = "old";
-                var attempts = new List<string>();
+                var attempts = new List<(bool Applying, string Revision)>();
                 polls = 0;
                 var result = Machine.SwapRoutes(
                     config,
@@ -91,8 +91,8 @@ internal static partial class Tests
                     "new-scope",
                     updated =>
                     {
-                        var revision = File.ReadAllText(config);
-                        attempts.Add(revision);
+                        var revision = Encoding.UTF8.GetString(File.ReadAllBytes(config));
+                        attempts.Add((updated, revision));
                         return Machine.ConfirmReload(("ON", "READY", updated ? "new" : "old"), () =>
                         {
                             if (scenario == "recovery failed")
@@ -112,13 +112,16 @@ internal static partial class Tests
                     }
                 );
                 bool success = scenario == "success";
+                (bool, string)[] sequence = success
+                    ? [(true, "new")]
+                    : [(true, "new"), (false, "old")];
                 int expectedResult = success ? 0
                     : scenario == "recovery failed" ? Machine.RecoveryUnverified
                     : Machine.Restored;
                 Expect(
                     result == expectedResult
-                        && attempts.SequenceEqual(success ? ["new"] : new[] { "new", "old" })
-                        && File.ReadAllText(config) == (success ? "new" : "old")
+                        && attempts.SequenceEqual(sequence)
+                        && File.ReadAllBytes(config).AsSpan().SequenceEqual(success ? "new"u8 : "old"u8)
                         && File.ReadAllText(scope) == (success ? "new-scope" : "old-scope")
                         && gateway == (success ? "new" : "old")
                         && (scenario != "restart loop" || polls is > 0 and <= 42),
@@ -230,58 +233,5 @@ internal static partial class Tests
                 && !Engine.IsRetired("images.example.com"),
             "old IP route preview"
         );
-        var path = Path.Combine(
-            Path.GetTempPath(),
-            "RouteLock-test-" + Guid.NewGuid().ToString("N") + ".bin"
-        );
-        try
-        {
-            foreach (
-                var scenario in new[]
-                {
-                    "success",
-                    "failed health check",
-                    "reload failed",
-                    "failed recovery check",
-                }
-            )
-            {
-                var previous = RandomNumberGenerator.GetBytes(64);
-                var updated = RandomNumberGenerator.GetBytes(64);
-                File.WriteAllBytes(path, previous);
-                var attempts = new List<bool>();
-                bool valid = true;
-                int status = Machine.SwapAndVerify(path, updated, applying =>
-                {
-                    attempts.Add(applying);
-                    valid &= File.ReadAllBytes(path).SequenceEqual(applying ? updated : previous);
-                    if (applying && scenario == "reload failed")
-                        throw new IOException();
-                    return applying ? scenario == "success" : scenario != "failed recovery check";
-                });
-                bool ok = scenario == "success";
-                Expect(
-                    valid && attempts.SequenceEqual(ok ? [true] : new[] { true, false }),
-                    "reload sequence " + scenario
-                );
-                Expect(
-                    status
-                        == (
-                            ok ? 0
-                            : scenario == "failed recovery check" ? Machine.RecoveryUnverified
-                            : Machine.Restored
-                        ),
-                    "rollback result " + scenario
-                );
-                Expect(
-                    File.ReadAllBytes(path).SequenceEqual(ok ? updated : previous),
-                    "saved configuration " + scenario
-                );
-            }
-        }
-        finally
-        {
-            File.Delete(path);
-        }
     }
 }

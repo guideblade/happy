@@ -105,6 +105,66 @@ A **route** is the named VPN that a rule can use. A **subscription** supplies a 
 
 At the bottom of the sidebar, choose the VPN for apps and sites that match no rule. If that VPN fails, its traffic stays blocked. **Block unmatched traffic** keeps everything without a matching rule offline while protection is active. Explicit rules continue to work. To start protection from Off or run a trial, first choose a default VPN. Saving a default does not change a live session until you apply the settings.
 
+## Logs
+
+Open **Logs** while connected, then make a new connection in the app you want to check. Existing connections may stay open for a long time. Try restarting the app if nothing appears.
+
+If you updated Happy while connected and **Logs** offers **Update router**, choose it and approve the Windows prompt with the same account. Leave Happy switched on. The router restarts with lockdown in place, so internet access may pause briefly and apps may need to reconnect. The update keeps the active rules and VPN pause state. Pending edits remain pending. During a temporary test, choose **Stay connected** first if you intend to keep protection enabled.
+
+Happy checks the replacement and tries to restore the previous router if startup or log verification fails. If the router cannot be restored, check **Connection**. Turning Happy off or using Emergency Unlock removes lockdown.
+
+- **App route** always comes first. **Default (Paris)** means the app inherits Paris. **Paris** alone means the app has its own rule. Select the badge to edit the rule under **Routing rules** or start a new one with the app path filled in. Saving leaves the global default alone. After returning to Logs, use **Apply changes** when ready.
+- A second line shows when a connection took a different route. For one matching exception, Happy shows the domain, host or IP rule. With multiple exceptions, each route shows how many distinct rules matched. Expand the process to see which destinations matched them. **Recorded** shows a different route when the cause is uncertain, for example after a settings change.
+- On processes and connections, **Route** shows the decision when the connection opened. **Direct** bypasses the VPN. **Block** means the router rejected the connection. A decision alone cannot confirm delivery or the public IP seen by a site.
+- Expand an app, then a **Process** row. Each group heading shows the recorded route once for all connections below it, newest first. Direct and Block come first, followed by specific VPNs and the default. Select a group heading to collapse it. Its count keeps updating.
+- Open **Process details** to see the executable path, process ID and any recorded parent. This section starts collapsed. If paths differ across connections, Happy shows the differences beside the affected connections when you open the section.
+- Rules apply to executables across process IDs. A matching domain, host or IP rule can take priority. Select its badge on the connection row to edit the rule or open the list that supplied it.
+- **Current rule** means the rule matches the destination now, but Happy cannot confirm it determined the recorded route. This can happen after a settings change, even if both routes say **Direct**.
+- Repeated connections to the same destination and port share one row when the process, protocol, route and rule details match. The row shows the count and the first and last times in the current selection. Hover over the count for up to 12 exact timestamps. The timeline and saved files keep each event separately.
+- Each process starts with its 12 most recent matching rows. **Show older connections** adds up to 24 more. The process and app badges summarize the displayed pages. Collapse a process to reset its page. Search includes older connections in the current selection.
+- The rows describe connections at the time Happy recorded them. **No PID recorded** appears last under an app when the router supplied its path but Happy could not verify the Windows process ID. **Unidentified connections** at the bottom of the table have neither an app path nor a verified process ID. Expand that group to see its destinations directly. Neither label tells you whether a process has exited.
+- A helper can have a different route from its parent. Happy looks up the Windows socket owner separately. The owner can be uncertain if a process exits or several apps share a port. Inspect both paths before creating a rule.
+
+### Explore the timeline
+
+The marker follows the latest activity. The table shows decisions from the two minutes ending at the marker. An app disappears when its last decision ages out, even if the connection is still open. Happy receives no closing event.
+
+The graph’s height counts distinct identified applications in that two-minute window. Multiple processes of the same executable count once. The fill shows the share of connections by route. Blue is Direct, red is Block and gray covers the rest. If one app makes 10 of 100 connections through Direct, blue fills 10% of the height. Search filters the table independently. Gaps indicate periods without a recording.
+
+Applying changed rules while recording starts a fresh set of rows. Hover over the dashed line to see the application time. Select an earlier point to inspect the previous decisions. Saving an edit alone leaves the recording intact.
+
+- Click or drag to inspect a time. Hold the left button and scroll to move the marker with the time under the pointer. Release the button to keep the time fixed while scrolling. **Go to latest** returns to the moving clock.
+- To inspect a period, click the first time, then drag to another time and hold **Shift**. The first marker returns to its original position. Release the mouse before **Shift** to keep both markers. Release **Shift** first to keep only the moving marker. Click the graph again to select a single time.
+- The table includes every recorded decision between the markers, including both endpoints and any rule changes. The caption counts each app once across that period. Each point on the graph still shows its own two-minute window.
+- The initial view spans 30 minutes. Vertical lines mark each quarter hour in your local time. Use **Ctrl** + scroll or the **+** and **−** keys to zoom in and out, up to one hour. Each zoom step centers the selected time as far as the available history allows. Scroll without **Ctrl** to browse earlier or later times.
+- With the graph focused, use **Left** and **Right** to step by a second, or hold **Shift** to step by a minute. **Ctrl + Shift + Left/Right** moves the second marker by a minute. Zoom centers on the midpoint of a selection. **Home** selects the earliest time. **End** returns to the latest activity.
+
+You can scroll through up to 24 hours of retained history. Happy loads recent recordings and rule application times when you first open Logs or when automatic recording starts. Select a time on the graph to see those connections. The live table still follows the latest two minutes. Older files may identify an app only by its executable name.
+
+Placing a marker protects the available recordings starting 15 minutes before it, including every later observation. Moving or resetting the marker gives each released stretch 15 more minutes before normal expiry. **Clear** resets this session’s view and releases the marker. Switching pages keeps the view cleared. Quitting the editor ends its temporary protections. Retained recordings are available again after restart.
+
+### Choose when to record
+
+In **Settings → Logs**, choose a **Recording mode**.
+
+- **When Logs opens** starts recording when you open the page. This is the default. After an automatic pause, returning to Logs starts recording again.
+- **Always** starts as soon as the editor runs, even if it starts in the tray. Happy records while connected. Quitting the editor ends recording. This mode sets **Auto-pause** to **Never** and remembers your previous delay.
+- **Manual** lets you open saved history without starting a new recording. Select **Start recording** in Logs to begin, including after an automatic pause.
+
+**Auto-pause** starts counting when you switch sections, open a rule, minimize the editor or hide it in the tray. Choose **Immediately**, 1, 5, 10, 15 or 30 minutes, 1 hour, or **Never**. The default is 15 minutes. Returning to Logs before the timer expires cancels the countdown.
+
+In any mode, **Pause** freezes the timeline and stops collection while the VPN continues running. Select **Resume** to record again. Changing sections or recording settings preserves an explicit pause for the rest of the session. Busy periods can leave gaps.
+
+### Manage saved recordings
+
+In **Settings → Logs**, choose how long to **Keep recordings**. The default is one hour. **Keep all** turns off automatic deletion and can use increasing disk space. Happy checks for expired records every minute while the editor is running. A large backlog can take several passes.
+
+**Open folder** opens `%LOCALAPPDATA%\RouteLock\Logs` in File Explorer. If Explorer cannot start, copy the path shown in Happy. Each local hour has a plain-text JSON Lines file, for example `2026\12\21\04.jsonl`. Each line contains a connection decision or a rule application with a timestamp and UTC offset. You can open older files separately.
+
+The router operates across the PC. Recordings can include other users’ executable paths, process IDs, destinations, routes and connection times. Treat these files as private. Local processes running as the Windows account that enabled the observer can read the same stream.
+
+**Delete recordings** asks for confirmation before removing saved files, including protected history. The current view stays open. Pause recording first if you also want to stop new files appearing.
+
 ## Tools
 
 **Connection → Connection diagnostics** shows download and upload speeds on Happy’s Windows adapter. The display updates every second while visible. It includes Direct traffic crossing the adapter. The first sample, a disconnected adapter and counter resets show a dash. These measurements stay in memory.

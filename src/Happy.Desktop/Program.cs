@@ -20,11 +20,11 @@ static class Program
                 return 1;
             }
         }
-        if (args.Length == 2 && args[0] == "--admin")
+        if (args is ["--admin", _] or ["--admin", "router-update", _])
         {
             try
             {
-                return Machine.Admin(args[1]);
+                return Machine.Admin(args[1], args.ElementAtOrDefault(2));
             }
             catch (Exception e)
             {

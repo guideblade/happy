@@ -167,7 +167,7 @@ public partial class Shell
         };
         if (pack == null)
         {
-            Field(box, Tr("Public GitHub file URL or one domain per line"), input);
+            Field(box, "BlockSource", Tr("Public GitHub file URL or one domain per line"), input);
             box.Children.Add(Note(Tr("Use a raw file or release URL for updates.")));
         }
         else

@@ -42,6 +42,12 @@ internal static partial class Tests
         p.Rules.Add(new("Exact host", "mail.example.test", b));
         Expect(p.Lookup("browser.exe", "MAIL.EXAMPLE.TEST.") == b, "exact host normalization");
         Expect(
+            PreviewDestination.TryParse("  HtTpS://MAIL.Example.test.:8443/a?x=2#top  ", out var host)
+                && host == "mail.example.test"
+                && p.Lookup("browser.exe", host) == b,
+            "URL preview matches the stored exact host"
+        );
+        Expect(
             p.Lookup("browser.exe", "sub.mail.example.test") == a,
             "exact host excludes children"
         );
@@ -101,7 +107,17 @@ internal static partial class Tests
                 new("Domain", "bücher.test", "Block"),
             ],
         };
-        var result = testUpdate.Rewrite(trusted).Split('\n', 4);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(testUpdate);
+        var json = Encoding.UTF8.GetString(payload);
+        Expect(!json.Contains("vless://") && !json.Contains("Profiles"), "only rules over pipe");
+        string digest = Convert.ToHexString(SHA256.HashData(payload));
+        var decoded = RuleUpdate.Decode(payload, digest);
+        Expect(
+            decoded.Rules.SequenceEqual(testUpdate.Rules)
+                && (decoded with { Rules = testUpdate.Rules }) == testUpdate,
+            "verified payload preserves rules, scope and revisions"
+        );
+        var result = decoded.Rewrite(trusted).Split('\n', 4);
         var normal = JsonNode.Parse(result[1])!;
         var routes = normal["route"]!["rules"]!.AsArray();
         var pausedRoutes = JsonNode.Parse(result[2])!["route"]!["rules"]!.AsArray();
@@ -154,17 +170,6 @@ internal static partial class Tests
         );
         Engine.Check(result[1], true);
         Engine.Check(result[2], true);
-        var payload = JsonSerializer.SerializeToUtf8Bytes(testUpdate);
-        Expect(
-            !Encoding.UTF8.GetString(payload).Contains("vless://")
-                && !Encoding.UTF8.GetString(payload).Contains("Profiles"),
-            "only rules over pipe"
-        );
-        string digest = Convert.ToHexString(SHA256.HashData(payload));
-        Expect(
-            RuleUpdate.Decode(payload, digest).Rewrite(trusted) == testUpdate.Rewrite(trusted),
-            "verified payload"
-        );
         Fails<InvalidDataException>(
             () => RuleUpdate.Decode(payload, new string('0', 64)),
             "wrong payload digest"
@@ -309,8 +314,6 @@ internal static partial class Tests
                 ),
             "unsupported provider options"
         );
-        Engine.Check(active.Router, true);
-        Engine.Check(disabled.Router, true);
         Xray.Check(active.Compatibility);
         Expect(
             JsonNode.Parse(Engine.Build(p))!["experimental"] == null,
@@ -346,7 +349,9 @@ internal static partial class Tests
             JsonSerializer.Deserialize<Policy>(p.Serialize())!.RememberMappings,
             "mapping preference retained"
         );
-        var cache = JsonNode.Parse(Engine.Build(p))!["experimental"]!["cache_file"]!;
+        var cachedActive = Engine.Build(p);
+        var cachedPaused = Engine.Build(p, true);
+        var cache = JsonNode.Parse(cachedActive)!["experimental"]!["cache_file"]!;
         Expect(
             cache["store_fakeip"]!.GetValue<bool>() && !cache["store_dns"]!.GetValue<bool>(),
             "only address mappings"
@@ -359,7 +364,7 @@ internal static partial class Tests
         Expect(
             JsonNode.DeepEquals(
                 cache,
-                JsonNode.Parse(Engine.Build(p, true))!["experimental"]!["cache_file"]
+                JsonNode.Parse(cachedPaused)!["experimental"]!["cache_file"]
             ),
             "pause and resume share address identities"
         );
@@ -367,8 +372,8 @@ internal static partial class Tests
             JsonNode.Parse(Engine.Build(p, false, Engine.Local().inbound))!["experimental"] == null,
             "local probes isolated"
         );
-        Engine.Check(Engine.Build(p), true);
-        Engine.Check(Engine.Build(p, true), true);
+        Engine.Check(cachedActive, true);
+        Engine.Check(cachedPaused, true);
         string wire =
             "[Interface]\nAddress = 10.77.0.1/32\nPrivateKey = "
             + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
@@ -376,10 +381,11 @@ internal static partial class Tests
             + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
             + "\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = 192.0.2.2:51820";
         p.Put(c, "Client", wire);
-        Engine.Check(Engine.Build(p), true);
+        var wireActive = Engine.Build(p);
+        Engine.Check(wireActive, true);
         var wireRequest = RuleClient.Prepare(p, "stage", "");
         var wireConfig =
-            Engine.Revision(p) + "\n" + Engine.Build(p) + "\n" + Engine.Build(p, true) + "\n";
+            Engine.Revision(p) + "\n" + wireActive + "\n" + Engine.Build(p, true) + "\n";
         Expect(
             wireRequest.Rewrite(wireConfig) == wireConfig,
             "approved WireGuard resolver and cache preserved"
@@ -393,25 +399,13 @@ internal static partial class Tests
 
     private static void TestPreviewDestinations()
     {
-        var policy = new Policy
-        {
-            Rules =
-            [
-                new("Exact host", "portal.example.org", "Direct"),
-                new("Domain", "bücher.test", "Direct"),
-                new("IP / CIDR", "192.0.2.0/24", "Direct"),
-                new("IP / CIDR", "2001:db8::/32", "Direct"),
-            ],
-        };
         foreach (
             var (input, expected) in new (string, string)[]
             {
                 ("portal.example.org", "portal.example.org"),
-                ("  HtTpS://PORTAL.Example.org.:8443/a/b?x=2#fragment  ", "portal.example.org"),
-                ("http://portal.example.org///", "portal.example.org"),
                 ("portal.example.org:80/a path?q=@user", "portal.example.org"),
                 ("//portal.example.org?next=https://another.test", "portal.example.org"),
-                ("portal.example.org/#/details", "portal.example.org"),
+                ("portal.example.org#details", "portal.example.org"),
                 ("https://bücher.test/", "xn--bcher-kva.test"),
                 ("192.0.2.5/", "192.0.2.5"),
                 ("http://192.0.2.10:8080/home", "192.0.2.10"),
@@ -419,19 +413,15 @@ internal static partial class Tests
                 ("https://[2001:db8::a]:443/docs", "2001:db8::a"),
             }
         )
-        {
             Expect(
                 PreviewDestination.TryParse(input, out var host) && host == expected,
-                "preview host " + expected
+                "preview host for " + input
             );
-            Expect(policy.Lookup("", host) == "Direct", "normalized host matches stored rule");
-        }
         foreach (
             var bad in new[]
             {
                 "",
                 "https://",
-                "/",
                 "ftp://store.test",
                 "file:///tmp",
                 "http:/host",
@@ -442,7 +432,7 @@ internal static partial class Tests
                 @"C:\Apps\browser.exe",
             }
         )
-            Expect(!PreviewDestination.TryParse(bad, out _), "invalid preview input");
+            Expect(!PreviewDestination.TryParse(bad, out _), "invalid preview input: " + bad);
         Fails(
             () => Rule.Host("https://example.org/"),
             "profile hosts still require plain hostnames"

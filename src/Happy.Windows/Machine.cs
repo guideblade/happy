@@ -4,7 +4,7 @@ using System.Security.Principal;
 
 namespace Happy.Platform;
 
-static class Machine
+static partial class Machine
 {
     public static string Root =>
         Path.Combine(
@@ -97,13 +97,26 @@ static class Machine
     // Setup replaces the editor independently of the machine service. These builds
     // use the same control protocol. Only accept their exact hashes in Program Files.
     // Copy() still requires the current build's hash for every newly provisioned file.
+    const string FirstObserver = "1C2760BAC45EBCEC662449050FF18222D05F0FAD046A058C6C9A88B8CD27AEA3";
+    const string PreviousGuard = "FCBEFB92DB2683826CF7C161BD9DDD03A8375AFEA691A34A911165EA6F4CFF79";
+    const string ReplacementGuard =
+        "67BB2098D2E65F7E018B794465F20D355D1434E9D7F7CD9692943A0862EDDC91";
+
     static void VerifyInstalledGuard() =>
-        Engine.Verify(
-            Guard,
-            Native.Hash,
-            "FCBEFB92DB2683826CF7C161BD9DDD03A8375AFEA691A34A911165EA6F4CFF79",
-            "67BB2098D2E65F7E018B794465F20D355D1434E9D7F7CD9692943A0862EDDC91"
-        );
+        Engine.Verify(Guard, Native.Hash, FirstObserver, PreviousGuard, ReplacementGuard);
+
+    internal static bool NeedsRouterUpdate()
+    {
+        try
+        {
+            Engine.Verify(Guard, PreviousGuard, ReplacementGuard);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     static int RunGuard(string command)
     {
@@ -230,7 +243,10 @@ static class Machine
             throw new Exception("Disconnect the other VPN before connecting with Happy.");
         if (action != "off" && Engine.Revision(PolicyStore.Load()) != revision)
             throw new Exception("Saved settings changed in another window. Reopen Happy first.");
-        bool delegated = enabled && await Task.Run(ControlsEnabled);
+        // Existing sessions keep running. On the next connection provision the
+        // new observer and its account ACL together, even with switch access.
+        bool delegated =
+            enabled && await Task.Run(() => ControlsEnabled() && (action != "on" || HasObserver()));
         // Only a previously approved revision may be started without elevation.
         if (delegated)
         {
@@ -263,6 +279,19 @@ static class Machine
             await Task.Delay(250);
         }
         throw new Exception("Could not confirm the requested state.");
+    }
+
+    static bool HasObserver()
+    {
+        try
+        {
+            Engine.Verify(Guard, Native.Hash, FirstObserver);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     static void Copy(string name, string dest, string hash)
@@ -346,8 +375,10 @@ static class Machine
     static byte[] CompileConfig(Policy p, out PingGateway? gateway)
     {
         gateway = p.HasTcpPing ? PingGateway.Create() : null;
-        var active = Engine.Plan(p, ping: gateway);
-        var direct = Engine.Plan(p, true);
+        // Older guards only drain errors on the watchdog tick.
+        bool observe = HasObserver();
+        var active = Engine.Plan(p, ping: gateway, observeTraffic: observe);
+        var direct = Engine.Plan(p, true, observeTraffic: observe);
         Engine.Check(active);
         Engine.Check(direct);
         var config = Encoding.UTF8.GetBytes(
@@ -678,7 +709,7 @@ static class Machine
         }
     }
 
-    public static int Admin(string action)
+    public static int Admin(string action, string? requester = null)
     {
         if (
             !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(
@@ -698,6 +729,7 @@ static class Machine
                 or "resume"
                 or "clear-cache"
                 or "dns-update"
+                or "router-update"
                 or "controls"
                 or "revoke"
                 or "on"
@@ -717,6 +749,13 @@ static class Machine
         catch (AbandonedMutexException) { }
         try
         {
+            if (action == "router-update")
+            {
+                using var account = WindowsIdentity.GetCurrent();
+                if (account.User == null || account.User.Value != requester)
+                    return 5;
+                return UpgradeRouter(requester);
+            }
             return Change(action);
         }
         finally
@@ -833,6 +872,15 @@ static class Machine
             var enc = CompileConfig(p, out var gateway);
             var tmp = Path.Combine(Private, Guid.NewGuid().ToString("N") + ".tmp");
             File.WriteAllBytes(tmp, enc);
+            if (action is "trial" or "on")
+            {
+                using var account = WindowsIdentity.GetCurrent();
+                File.WriteAllText(
+                    Path.Combine(Private, "logs.sid"),
+                    account.User!.Value,
+                    Encoding.ASCII
+                );
+            }
             if (RulesEnabled)
                 File.WriteAllText(ScopeFile, "");
             File.Move(tmp, Config, true);
@@ -854,15 +902,31 @@ static class Machine
     {
         try
         {
-            using var proc = Process.Start(
-                new ProcessStartInfo(Environment.ProcessPath!, "--admin " + action)
-                {
-                    WorkingDirectory = Engine.Here,
-                    UseShellExecute = true,
-                    Verb = "runas",
-                }
-            )!;
+            var start = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                WorkingDirectory = Engine.Here,
+                UseShellExecute = true,
+                Verb = "runas",
+                ArgumentList = { "--admin", action },
+            };
+            if (action == "router-update")
+            {
+                using var account = WindowsIdentity.GetCurrent();
+                start.ArgumentList.Add(account.User!.Value);
+            }
+            using var proc = Process.Start(start)!;
             await proc.WaitForExitAsync();
+            if (action == "router-update" && proc.ExitCode != 0)
+                throw new Exception(
+                    proc.ExitCode switch
+                    {
+                        Restored =>
+                            "The router update failed. The previous router is running again.",
+                        RecoveryUnverified or RestoreFailed =>
+                            "Could not verify router recovery. Check Connection before continuing.",
+                        _ => "Could not start the router update. Check Connection and try again.",
+                    }
+                );
             if (proc.ExitCode == RuleUpdate.Stale)
                 throw new Exception("Apply your pending settings first, then approve rule access.");
             if (action == "apply" && proc.ExitCode is Unchanged or Restored)

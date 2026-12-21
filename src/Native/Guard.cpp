@@ -1,4 +1,5 @@
 #include "RouterRuntime.hpp"
+#include "RouterUpgrade.hpp"
 
 // The standalone Start menu recovery UI must work without loading the editor.
 // Only interactive prompts read the two-byte language preference.
@@ -34,8 +35,54 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
         wstring arg(line);
         if (interactive || arg == L"rescue-ui")
             ru = russianPrompts();
+        if (arg == L"upgrade-check" || arg == L"upgrade-stop" || arg == L"upgrade-start")
+        {
+            upgradeService(arg);
+            return 0;
+        }
         if (arg == L"check-counters")
         {
+            FWPM_FILTER0 block{};
+            block.subLayerKey = sub;
+            block.layerKey = layers[0];
+            block.action.type = FWP_ACTION_BLOCK;
+            block.flags = FWPM_FILTER_FLAG_PERSISTENT;
+            if (!persistentBlock(block, layers[0]) || persistentBlock(block, layers[1]))
+                return 1;
+            block.flags = 0;
+            if (persistentBlock(block, layers[0]))
+                return 1;
+            block.flags = FWPM_FILTER_FLAG_PERSISTENT | FWPM_FILTER_FLAG_DISABLED;
+            if (persistentBlock(block, layers[0]))
+                return 1;
+            block.flags = FWPM_FILTER_FLAG_PERSISTENT;
+            block.numFilterConditions = 1;
+            if (persistentBlock(block, layers[0]))
+                return 1;
+            block.numFilterConditions = 0;
+            block.action.type = FWP_ACTION_PERMIT;
+            if (persistentBlock(block, layers[0]))
+                return 1;
+            TrafficLog log;
+            auto feed = [&](string_view text) { return log.observe(text, 1000); };
+            feed("INFO[0001] [34 0ms] inbound/tun[tun-in]: inbound connection from 172.29.227.1:4578");
+            feed("INFO[0001] [46 0ms] inbound/tun[tun-in]: inbound packet connection from "
+                 "[fd6a:726c:1::1]:4311");
+            feed("INFO[0001] [34 0ms] inbound/tun[tun-in]: inbound connection to 198.19.0.2:443");
+            feed("INFO[0001] [46 0ms] inbound/tun[tun-in]: inbound packet connection to [2001:db8::1]:443");
+            feed("INFO[0001] [34 1ms] router: found process path: C:\\Apps\\Player.exe");
+            feed("DEBUG[0001] [34 1ms] router: found fakeip domain: example.org");
+            if (!feed("DEBUG[0001] [34 1ms] router: match[4] => resolve(dns-test)").empty() ||
+                feed("DEBUG[0001] [46 1ms] router: match[1] port=443 => reject") !=
+                    "1000\tudp\t[fd6a:726c:1::1]:4311\t[2001:db8::1]:443\t\t\tBlock\t0\n" ||
+                feed("DEBUG[0001] [34 1ms] router: match[5] => route(0123456789abcdef0123456789abcdef)") !=
+                    "1000\ttcp\t172.29.227.1:4578\t198.19.0.2:443\texample.org\tC:\\Apps\\Player."
+                    "exe\t0123456789abcdef0123456789abcdef\t1\n" ||
+                !feed("DEBUG[0001] [34 1ms] router: match[6] => route(Direct)").empty())
+                return 1;
+            feed("INFO[0001] [99 0ms] inbound/socks[profile-ping]: inbound connection from 127.0.0.1:1234");
+            if (!log.flows.empty())
+                return 1;
             Child test;
             Handle wr;
             DWORD written = 0;
@@ -49,6 +96,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
             win(WriteFile(wr.h, b.data(), (DWORD)b.size(), &written, nullptr));
             test.drain();
             test.counts.add("access is denied\nconnection reset by peer\noperation timed out\n");
+            test.counts.add("INFO[0000] router: access is denied\nDEBUG[0000] dns: lookup example.org\n");
             test.counts.add(string(7000, 'x') + "\nERROR router: missing fakeip record\n");
             return test.counts.summary() == " 2 1 1 1 1" && test.counts.used == 0 ? 0 : 1;
         }

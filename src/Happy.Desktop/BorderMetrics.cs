@@ -23,6 +23,10 @@ public static class BorderMetrics
     // Give selection highlights the same clearance from the frame and the thumb.
     const double ListGap = 4;
     public static Thickness ListPadding { get; } = new(ListGap);
+    public static Thickness ListItemMargin { get; } = new(0, 1, 0, 1);
+    public static Thickness ListItemPadding { get; } = new(12, 9, 12, 9);
+    public const double AppRowHeight = 56;
+    public const double AppListHeight = 4 * AppRowHeight + 2 * (Width + ListGap);
     public static Thickness ThumbInset { get; } = new(ListGap, 1, 0, 1);
     public static Thickness PageBottom { get; } = new(0, 0, 0, PageInset);
 
@@ -48,6 +52,11 @@ public static class BorderMetrics
 
     internal const double RuleInset = 18;
     public static Thickness RuleHeadingInset { get; } = new(RuleInset, 10, 0, 9);
+    public static Thickness LogHeadingInset { get; } = new(RuleInset, 10, RuleInset, 9);
+    public static GridLength LogAppColumn { get; } = new(46, GridUnitType.Star);
+    public static GridLength LogRouteColumn { get; } = new(41, GridUnitType.Star);
+    public const double LogRouteMinWidth = 300;
+    public static GridLength LogTimeColumn { get; } = new(96);
     public static GridLength RouteColumn { get; } = new(148);
 
     // Align the heading with the visible track inside the larger click target.

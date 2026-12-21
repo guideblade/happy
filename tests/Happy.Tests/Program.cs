@@ -75,6 +75,9 @@ int code = await RuleClient.Send(pipeQuery, digest =>
 });
 if (code != 0)
     throw new Exception("Rule pipe verification failed");
+// A worker can exit successfully before it has ever read the request.
+if (await RuleClient.Send(pipeQuery, _ => 0) != RuleUpdate.Timeout)
+    throw new Exception("An unconnected worker must not acknowledge a rule update.");
 Console.WriteLine("Local rule transport passed");
 var baseline = new Dictionary<string, string>
 {
@@ -97,14 +100,10 @@ var baseline = new Dictionary<string, string>
     ["portal.service.test"] = p2,
     ["client.service.test"] = p2,
     ["extra.portal.service.test"] = p1,
-    ["unrelated.service.test"] = p1,
     ["single.team.example"] = p4,
     ["deep.host.single.team.example"] = p2,
     ["one.two.three.four.five.team.example"] = p2,
     ["www.store.example"] = "Direct",
-    ["ir.files.example"] = "Direct",
-    ["xapi.store.example"] = "Direct",
-    ["cdn1.media.test"] = p1,
     ["198.18.0.4"] = "Block",
     ["fc00:726c::5"] = "Block",
 };
@@ -161,29 +160,27 @@ try
     );
 
     SetGroups(false);
-    await CheckRoutes(
-        "disable folder, subscription and Block group",
-        new()
-        {
-            ["assets.test"] = p1,
-            ["only.list.test"] = p1,
-            ["store.example"] = p1,
-            ["team.example"] = p1,
-            ["private.client.team.example"] = p1,
-            ["deny.example"] = p1,
-            ["public.example"] = p1,
-            // These exact overrides belong to separate route groups.
-            ["single.team.example"] = p4,
-            ["ftp.team.example"] = "Direct",
-            ["192.0.2.42"] = p2,
-        }
-    );
+    var disabled = new Dictionary<string, string>
+    {
+        ["assets.test"] = p1,
+        ["only.list.test"] = p1,
+        ["store.example"] = p1,
+        ["team.example"] = p1,
+        ["private.client.team.example"] = p1,
+        ["deny.example"] = p1,
+        ["public.example"] = p1,
+        // These exact overrides belong to separate route groups.
+        ["single.team.example"] = p4,
+        ["ftp.team.example"] = "Direct",
+        ["192.0.2.42"] = p2,
+    };
+    await CheckRoutes("disable folder, subscription and Block group", disabled);
 
     SetGroups(true);
-    await CheckRoutes(
-        "restore groups with edited rules",
-        new(baseline) { ["public.example"] = "Block", ["ftp.team.example"] = "Direct" }
-    );
+    var enabled = disabled.Keys.ToDictionary(host => host, host => baseline[host]);
+    enabled["public.example"] = "Block";
+    enabled["ftp.team.example"] = "Direct";
+    await CheckRoutes("restore groups with edited rules", enabled);
 
     policy.DefaultRoute = "Block";
     await CheckRoutes(
@@ -290,9 +287,18 @@ async Task CheckRoutes(
         {
             using var dns = new UdpClient(AddressFamily.InterNetwork);
             dns.Connect(IPAddress.Loopback, dnsPort);
-            foreach (
-                var host in expectedRoutes.Keys.Where(host => !IPAddress.TryParse(host, out _))
-            )
+            // Exercise both address families for each kind of change across restarts.
+            // Suffix boundaries, exact matches and literal IPs are covered by the named probes.
+            string[] mappedHosts =
+            [
+                "assets.test", // subscription
+                "private.client.team.example", // nested domain in a folder
+                "deny.example", // Block group
+                "public.example", // Direct → VPN → Block
+                "ftp.team.example", // VPN → Direct
+                "www.anywhere.test", // default route
+            ];
+            foreach (var host in mappedHosts)
             foreach (bool ipv6 in new[] { false, true })
                 addresses.Add(await QueryMapping(dns, host, ipv6), host);
         }

@@ -68,6 +68,11 @@ public partial class Shell : Window
         controls = Machine.ControlsEnabled();
         AccentTheme.Current.SetAccent(AccentPreference.Local.Load());
         InitializeComponent();
+        LogPlot.Selected += SelectLogTime;
+        LogPlot.ViewChanged += UpdateLogCaption;
+        InitializeLogSettings();
+        LogsPage.IsVisibleChanged += (_, _) => UpdateLogSession();
+        StateChanged += (_, _) => UpdateLogSession();
         EnableWebLinks(this);
         LanguagePicker.SelectedIndex = Ru ? 1 : 0;
         LanguagePicker.SelectionChanged += ChangeLanguage;
@@ -78,6 +83,9 @@ public partial class Shell : Window
         InitializeAppUpdates();
         ShowPage(ProfilesTab);
         Render();
+        // A tray launch can spend its whole lifetime without a Loaded event.
+        if (recording.Mode == LogMode.Always)
+            UpdateLogSession();
         copyFeedback.Tick += (_, _) => ClearCopyFeedback();
         NetworkChange.NetworkAddressChanged += NetworkChanged;
         NetworkChange.NetworkAvailabilityChanged += NetworkChanged;
@@ -85,6 +93,8 @@ public partial class Shell : Window
         Closed += (_, _) =>
         {
             CancelSiteCheck();
+            StopLogs();
+            logArchive.Dispose();
             clock.Stop();
             copyFeedback.Stop();
             NetworkChange.NetworkAddressChanged -= NetworkChanged;
@@ -118,6 +128,8 @@ public partial class Shell : Window
         if (LanguagePicker.SelectedIndex < 0 || Ru == (LanguagePicker.SelectedIndex == 1))
             return;
         UiLanguage.Current.Set(LanguagePicker.SelectedIndex == 1);
+        ShowRecordingSettings();
+        ShowLogRetention();
         MessageBoxBar.Visibility = Visibility.Collapsed;
         ColorsPanel.RefreshLanguage();
         RefreshStartup();
@@ -128,7 +140,11 @@ public partial class Shell : Window
         shown = null;
         ruleIndex = null;
         spotifyState = null;
-        Render();
+        // Relabel the existing selection without restarting capture or reviewing
+        // the recording against an identical policy.
+        if (logRoutes != null)
+            DisplayLogTime(logClock());
+        RenderPolicyViews();
         if (!UiLanguage.Current.Save())
             Say(Tr("Couldn’t save the language for next time."), true);
     }
@@ -137,6 +153,7 @@ public partial class Shell : Window
     {
         Refresh();
         TickAppUpdates();
+        PollLogs();
         if (ProfilesPage.IsVisible)
             RefreshExpirations(DateTimeOffset.UtcNow);
         SampleTraffic();
@@ -172,7 +189,16 @@ public partial class Shell : Window
     void ShowPage(Button tab)
     {
         bool wasTools = TestPage.Visibility == Visibility.Visible;
-        Button[] b = [ProfilesTab, RulesTab, TestTab, SecurityTab, SettingsTab, BlockingTab];
+        Button[] b =
+        [
+            ProfilesTab,
+            RulesTab,
+            TestTab,
+            SecurityTab,
+            SettingsTab,
+            BlockingTab,
+            LogsTab,
+        ];
         FrameworkElement[] pages =
         [
             ProfilesPage,
@@ -181,6 +207,7 @@ public partial class Shell : Window
             SecurityPage,
             SettingsPage,
             BlockingPage,
+            LogsPage,
         ];
         for (int i = 0; i < b.Length; i++)
         {
@@ -216,6 +243,12 @@ public partial class Shell : Window
     {
         legacyId = policy.Id;
         id = Engine.Revision(policy);
+        RefreshLogRules();
+        RenderPolicyViews();
+    }
+
+    void RenderPolicyViews()
+    {
         RefreshSiteProfiles();
         Remember.IsChecked = policy.RememberMappings;
         DefaultText.FontFamily = RouteFont(policy.DefaultRoute);

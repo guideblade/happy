@@ -66,7 +66,7 @@ public partial class Shell
                 }
             )
             .ToList();
-        return new ComboBox
+        return new ChoiceBox
         {
             ItemsSource = routes,
             SelectedValuePath = "Key",
@@ -89,14 +89,14 @@ public partial class Shell
     {
         var (w, box) = Dialog(Tr("Subscribe to a domain list"));
         w.Width = Math.Min(610, SystemParameters.WorkArea.Width - 24);
-        var kind = new ComboBox
+        var kind = new ChoiceBox
         {
             ItemsSource = ListCatalog.Sources,
             DisplayMemberPath = nameof(ListSource.Label),
             SelectedIndex = 0,
         };
         ListSource Selected() => (ListSource)kind.SelectedItem;
-        Field(box, Tr("Source"), kind);
+        Field(box, "ListSource", Tr("Source"), kind);
         var description = Note("");
         var address = new TextBox
         {
@@ -110,12 +110,18 @@ public partial class Shell
         var input = new StackPanel();
         box.Children.Add(input);
         var inputLabel = new TextBlock { Margin = new Thickness(0, 12, 0, 6) };
+        LabelField(address, "ListAddress", inputLabel);
         input.Children.Add(inputLabel);
         input.Children.Add(address);
         var tags = new TextBox { FontFamily = AppFonts.Technical };
         var tagPanel = new StackPanel();
         box.Children.Add(tagPanel);
-        Field(tagPanel, Tr("GeoSite categories   ·   separate names with commas"), tags);
+        Field(
+            tagPanel,
+            "Categories",
+            Tr("GeoSite categories   ·   separate names with commas"),
+            tags
+        );
         box.Children.Add(description);
         var addressPreview = new StackPanel();
         box.Children.Add(addressPreview);
@@ -209,6 +215,7 @@ public partial class Shell
         var frame = new Grid { Margin = new Thickness(0, 11, 0, 6) };
         var search = new TextBox { Padding = new Thickness(12, 8, 71, 8) };
         AutomationProperties.SetName(search, label);
+        AutomationProperties.SetAutomationId(search, "DomainSearch");
         frame.Children.Add(search);
         var count = new TextBlock
         {
@@ -233,6 +240,7 @@ public partial class Shell
         box.Children.Add(frame);
         var results = new ListBox { Height = height, FontFamily = AppFonts.Technical };
         AutomationProperties.SetName(results, Tr("Domains"));
+        AutomationProperties.SetAutomationId(results, "DomainResults");
         box.Children.Add(WithEmptyState(results, Tr("No matching domains")));
         void Update()
         {
@@ -288,7 +296,7 @@ public partial class Shell
 
     CheckBox TrustOption(StackPanel box, DomainList list)
     {
-        var trust = new CheckBox
+        var trust = new ActionCheckBox
         {
             Content = Tr("Trust future updates to this list"),
             IsChecked = list.TrustUpdates,
@@ -340,18 +348,18 @@ public partial class Shell
         var name = new TextBox { Text = displayName, MaxLength = 60 };
         var via = RouteSelect(list.Via);
         var main = new StackPanel();
-        Field(main, list.IsBlocking ? Tr("List name") : Tr("Group name"), name);
+        Field(main, "ListName", list.IsBlocking ? Tr("List name") : Tr("Group name"), name);
         var right = new StackPanel { Width = 209, Margin = new Thickness(12, 0, 0, 0) };
-        Field(right, Tr("Route through"), via);
+        Field(right, "Route", Tr("Route through"), via);
         box.Children.Add(list.IsBlocking ? main : Row(main, right));
-        var enabled = new CheckBox
+        var enabled = new ActionCheckBox
         {
             Content = list.IsBlocking ? Tr("Block these domains") : Tr("Use these domains"),
             IsChecked = list.Enabled,
             Margin = new Thickness(0, 14, 0, 0),
         };
         box.Children.Add(enabled);
-        var daily = new CheckBox
+        var daily = new ActionCheckBox
         {
             Content = Tr("Check daily, including in the tray"),
             IsChecked = list.Daily,

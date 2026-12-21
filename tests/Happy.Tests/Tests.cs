@@ -51,6 +51,11 @@ internal static partial class Tests
         RunSuite("IP lookup", TestIpInfo);
         RunSuite("Server ping", TestServerPing);
         RunSuite("Application catalog", TestAppCatalog);
+        RunSuite("Windows socket ownership", TrafficIdentityTests.Run);
+        RunSuite("Observed routes", TestTraffic);
+        RunSuite("Log history", TestLogHistory);
+        RunSuite("Log archive", TestLogArchive);
+        RunSuite("Protected router upgrade", TestRouterUpgrade);
         RunSuite("Editor startup", TestEditorStartup);
         RunSuite("Application updates", TestAppUpdates);
         RunSuite("Release history", TestReleaseNotes);

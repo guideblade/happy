@@ -21,6 +21,7 @@
 #include <atomic>
 #include <initializer_list>
 #include <algorithm>
+#include <thread>
 #pragma comment(lib, "fwpuclnt")
 #pragma comment(lib, "advapi32")
 #pragma comment(lib, "iphlpapi")
@@ -322,32 +323,49 @@ struct Secret
         }
     }
 };
+#include "TrafficLog.hpp"
 // Only numeric totals enter the status file. Discard even partial logs on restart.
 struct Counters
 {
-    unsigned stale = 0, dns = 0, denied = 0, reset = 0, timeout = 0;
+    atomic<unsigned> stale = 0, dns = 0, denied = 0, reset = 0, timeout = 0;
     char line[4096]{};
     size_t used = 0;
+    bool truncated = false;
     void clear()
     {
         SecureZeroMemory(line, used);
         used = 0;
+        truncated = false;
     }
     ~Counters()
     {
         clear();
     }
-    void add(string_view bytes)
+    void add(string_view bytes, TrafficPipe *viewer = nullptr)
     {
         for (char c : bytes)
         {
             if (c != '\n')
             {
                 if (used < sizeof(line))
-                    line[used++] = (c >= 'A' && c <= 'Z') ? char(c + 32) : c;
+                    line[used++] = c;
+                else
+                    truncated = true;
                 continue;
             }
+            if (used && line[used - 1] == '\r')
+                --used;
             string_view message(line, used);
+            if (message.starts_with("INFO[") || message.starts_with("DEBUG[") || message.starts_with("WARN["))
+            {
+                if (viewer && !truncated)
+                    viewer->observe(message);
+                clear();
+                continue;
+            }
+            for (size_t i = 0; i < used; ++i)
+                if (line[i] >= 'A' && line[i] <= 'Z')
+                    line[i] += 'a' - 'A';
             auto has = [&](string_view part) { return message.find(part) != string_view::npos; };
             if (has("missing fakeip record"))
                 ++stale;
@@ -374,12 +392,13 @@ struct Child
     Handle job, process, helper, errors;
     string revision;
     Counters counts;
+    jthread reader;
     bool exited() const
     {
         return (process.h && WaitForSingleObject(process.h, 0) != WAIT_TIMEOUT) ||
                (helper.h && WaitForSingleObject(helper.h, 0) != WAIT_TIMEOUT);
     }
-    void drain()
+    void drain(TrafficPipe *viewer = nullptr)
     {
         if (!errors.h)
             return;
@@ -392,12 +411,13 @@ struct Child
                 break;
             if (!ReadFile(errors.h, data, min<DWORD>(sizeof(data), available), &n, nullptr) || !n)
                 break;
-            counts.add(string_view(data, n));
+            counts.add(string_view(data, n), viewer);
             SecureZeroMemory(data, n);
         }
     }
     void stop()
     {
+        reader = {};
         job.reset();
         if (process.h)
             WaitForSingleObject(process.h, 4000);
@@ -441,6 +461,18 @@ struct Child
                 throw DWORD(ERROR_PROCESS_ABORTED);
         }
         spawn(process, core, L" run --disable-color -c stdin", json, true);
+        // Drain independently of the service's 200ms watchdog tick. A burst of
+        // decision messages must not make the tunnel wait for a UI reader.
+        reader = jthread([this, paused](stop_token stop) {
+            TrafficPipe viewer;
+            viewer.open(revision, paused);
+            while (!stop.stop_requested())
+            {
+                viewer.poll();
+                drain(&viewer);
+                Sleep(15);
+            }
+        });
     }
     void spawn(Handle &child, const wstring &program, const wstring &args, string_view json, bool monitor)
     {
@@ -451,7 +483,7 @@ struct Child
         Handle logger;
         if (monitor)
         {
-            win(CreatePipe(&errors.h, &logger.h, &sa, 65536));
+            win(CreatePipe(&errors.h, &logger.h, &sa, 262144));
             win(SetHandleInformation(errors.h, HANDLE_FLAG_INHERIT, 0));
         }
         else
@@ -593,7 +625,6 @@ void work(bool trial)
         auto now = GetTickCount64();
         if (!active && now >= end)
             break;
-        child.drain();
         if (reload.exchange(false))
         {
             tun.set(0);

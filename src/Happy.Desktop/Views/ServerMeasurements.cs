@@ -64,6 +64,7 @@ public partial class Shell
     {
         internal Node Server => server;
         public string Name => server.Name;
+        public override string ToString() => Name;
         public double Milliseconds { get; private set; } = double.PositiveInfinity;
         public string Delay { get; private set; } = "";
         public string Hint { get; private set; } = "";

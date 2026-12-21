@@ -21,14 +21,14 @@ public partial class Shell
             .Names.OrderBy(x => x.Value, StringComparer.CurrentCultureIgnoreCase)
             .Append(new KeyValuePair<string, string>("Block", Tr("Block unmatched traffic")))
             .ToList();
-        var choice = new ComboBox
+        var choice = new ChoiceBox
         {
             ItemsSource = options,
             SelectedValuePath = "Key",
             Style = Theme("NamedChoice"),
             SelectedValue = policy.DefaultRoute,
         };
-        Field(box, Tr("When no routing rule matches"), choice);
+        Field(box, "DefaultRoute", Tr("When no routing rule matches"), choice);
         var help = new TextBlock { Style = Theme("Fine"), Margin = new Thickness(0, 10, 0, 0) };
         void Explain()
         {
@@ -155,9 +155,9 @@ public partial class Shell
             return;
         var (w, box) = Dialog(Tr("New route from a subscription"));
         var name = new TextBox { MaxLength = 60 };
-        Field(box, Tr("Route name"), name);
+        Field(box, "RouteName", Tr("Route name"), name);
         var link = new PasswordBox { MinHeight = 36, Padding = new Thickness(10, 7, 10, 7) };
-        Field(box, Tr("HTTPS subscription URL"), link);
+        Field(box, "SubscriptionUrl", Tr("HTTPS subscription URL"), link);
         box.Children.Add(
             new TextBlock
             {
@@ -288,9 +288,11 @@ public partial class Shell
         searchRow.Children.Add(search);
         Field(
             box,
+            "ServerSearch",
             Ru
                 ? $"Поиск по серверам ({feed.Nodes.Count})"
                 : Tr("Search ") + ServerCount(feed.Nodes.Count),
+            search,
             searchRow
         );
         var list = new ListBox
@@ -302,6 +304,8 @@ public partial class Shell
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+        System.Windows.Automation.AutomationProperties.SetName(list, ServerCount(feed.Nodes.Count));
+        System.Windows.Automation.AutomationProperties.SetAutomationId(list, "Servers");
         TextSearch.SetTextPath(list, nameof(Node.Name));
         var rows = feed.Nodes.Select(node => new ServerRow(node)).ToList();
         list.ItemsSource = rows;
@@ -313,7 +317,7 @@ public partial class Shell
             Visibility = Visibility.Collapsed,
             Margin = new Thickness(0, 6, 0, 0),
         };
-        var fastest = new CheckBox
+        var fastest = new ActionCheckBox
         {
             Content = Tr("Fastest first"),
             Margin = new Thickness(8, 6, 0, 0),
@@ -357,7 +361,7 @@ public partial class Shell
                     Style = (Style)FindResource("Fine"),
                 }
             );
-        var extra = new CheckBox
+        var extra = new ActionCheckBox
         {
             Content = Tr("Use as a separate route"),
             Margin = new Thickness(0, 6, 0, 5),
@@ -365,8 +369,7 @@ public partial class Shell
         };
         var newName = new TextBox { MaxLength = 60 };
         var nameField = new StackPanel { Visibility = Visibility.Collapsed };
-        Field(nameField, Tr("Route name"), newName);
-        System.Windows.Automation.AutomationProperties.SetName(newName, Tr("Route name"));
+        Field(nameField, "RouteName", Tr("Route name"), newName);
         extra.Checked += (_, _) =>
         {
             Motion.Show(nameField);
@@ -411,7 +414,7 @@ public partial class Shell
             key == null ? Tr("New route from a single server") : Tr("Edit VPN route")
         );
         var name = new TextBox { Text = key == null ? "" : policy.Names[key], MaxLength = 60 };
-        Field(box, Tr("Route name"), name);
+        Field(box, "RouteName", Tr("Route name"), name);
         string? value = null;
         var secret = new PasswordBox
         {
@@ -422,7 +425,7 @@ public partial class Shell
         bool subscription = key != null && policy.Feeds.ContainsKey(key);
         var interval = subscription ? RefreshPicker(box, policy.Feeds[key!]) : null;
         bool registered = subscription && policy.Feeds[key!].Registered;
-        var consent = new CheckBox
+        var consent = new ActionCheckBox
         {
             Content = Tr("Send device ID on refresh"),
             IsChecked = registered,
@@ -443,6 +446,7 @@ public partial class Shell
         if (!subscription)
             Field(
                 box,
+                "RouteLink",
                 key == null
                     ? Tr("VLESS link")
                     : Tr("New VLESS link (leave empty to keep current settings)"),

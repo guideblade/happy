@@ -11,6 +11,14 @@ internal static class ReleaseNotes
     internal static readonly ReleaseNote[] History =
     [
         new(
+            new Version(1, 1, 0),
+            "Added a connection log and local log files. By default, Happy deletes logs older than one hour.",
+            "Fixed a bug that prevented agents from using Happy with computeruse.",
+            "Selected apps now appear at the top of the list when you edit rules.",
+            "Replaced Inter with SN Pro.",
+            "Visual updates to the interface."
+        ),
+        new(
             new Version(1, 0, 1),
             "With autostart enabled, Happy now stays in the tray when you sign in to Windows.",
             "Trust a domain list to save future updates without review.",

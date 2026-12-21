@@ -114,7 +114,8 @@ static partial class Engine
         JsonObject? local = null,
         string? only = null,
         PingGateway? ping = null,
-        PingGateway? probeVia = null
+        PingGateway? probeVia = null,
+        bool observeTraffic = true
     )
     {
         p.Validate();
@@ -275,9 +276,18 @@ static partial class Engine
             ["auto_detect_interface"] = local == null,
             ["default_domain_resolver"] = "bootstrap",
         };
+        // Attribute even connections that have no process rule. Only the service
+        // consumes the router's decision stream. Keep isolated probes quiet.
+        bool observe = local == null && observeTraffic;
+        if (observe)
+            route["find_process"] = true;
         var j = new JsonObject
         {
-            ["log"] = new JsonObject { ["level"] = "error", ["disabled"] = false },
+            ["log"] = new JsonObject
+            {
+                ["level"] = observe ? "debug" : "error",
+                ["disabled"] = false,
+            },
             ["dns"] = new JsonObject
             {
                 ["servers"] = servers,

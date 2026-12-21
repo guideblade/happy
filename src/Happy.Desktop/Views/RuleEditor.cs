@@ -12,35 +12,41 @@ public partial class Shell
 
     void Bulk(object sender, RoutedEventArgs e) => RuleForm(null, true);
 
-    void RuleForm(Rule? old, bool bulk, bool appOnly = false)
+    void RuleForm(Rule? old, bool bulk, bool appOnly = false, Rule? draft = null)
     {
+        var initial = old ?? draft;
         var (w, box) = Dialog(
             appOnly ? Tr("Add app rules")
             : bulk ? Tr("Import a list")
             : old == null ? Tr("Add routing rule")
             : Tr("Edit routing rule")
         );
-        var type = new ComboBox
+        var type = new ChoiceBox
         {
             ItemsSource = Policy.Kinds.Select(key => new { Key = key, Label = Tr(key) }).ToArray(),
             DisplayMemberPath = "Label",
             SelectedValuePath = "Key",
-            SelectedValue = appOnly ? "App" : old?.Type ?? "Domain",
+            SelectedValue = appOnly ? "App" : initial?.Type ?? "Domain",
         };
         if (!appOnly)
-            Field(box, Tr("Match type"), type);
+            Field(box, "MatchType", Tr("Match type"), type);
         var input = new StackPanel();
         box.Children.Add(input);
         var match = new TextBox
         {
-            Text = old?.Type == "App" ? "" : old?.Match ?? "",
+            Text = initial?.Type == "App" ? "" : initial?.Match ?? "",
             FontFamily = AppFonts.Technical,
             AcceptsReturn = bulk,
             Height = bulk ? 126 : 38,
             TextWrapping = TextWrapping.NoWrap,
             VerticalContentAlignment = bulk ? VerticalAlignment.Top : VerticalAlignment.Center,
         };
-        Field(input, bulk ? Tr("One match per line") : Tr("Domain, address or network"), match);
+        Field(
+            input,
+            "Match",
+            bulk ? Tr("One match per line") : Tr("Domain, address or network"),
+            match
+        );
         var tips = new TextBlock
         {
             Style = (Style)FindResource("Fine"),
@@ -88,7 +94,7 @@ public partial class Shell
                     slot.Child = picker = new AppPicker(
                         w,
                         policy,
-                        old?.Type == "App" ? old.Match : null
+                        initial?.Type == "App" ? initial.Match : null
                     );
                 picker.Activate();
             }
@@ -106,7 +112,7 @@ public partial class Shell
         var groups = new Dictionary<string, string> { { "", Tr("Auto · by route") } };
         foreach (var g in policy.Groups)
             groups[g.Id] = g.Enabled ? g.Name : g.Name + Tr(" · Off");
-        var group = new ComboBox
+        var group = new ChoiceBox
         {
             ItemsSource = groups.ToList(),
             SelectedValuePath = "Key",
@@ -116,13 +122,13 @@ public partial class Shell
         if (policy.Groups.Count > 0)
         {
             var right = new StackPanel { Width = 216, Margin = new Thickness(12, 0, 0, 0) };
-            Field(right, Tr("Group"), group);
+            Field(right, "Group", Tr("Group"), group);
             var left = new StackPanel();
-            Field(left, Tr("Route through"), via);
+            Field(left, "Route", Tr("Route through"), via);
             box.Children.Add(Row(left, right));
         }
         else
-            Field(box, Tr("Route through"), via);
+            Field(box, "Route", Tr("Route through"), via);
         Finish(
             w,
             box,

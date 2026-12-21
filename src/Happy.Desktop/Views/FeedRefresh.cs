@@ -20,14 +20,14 @@ public partial class Shell
                 : hours == 1
                     ? "Every hour"
                     : $"Every {hours} hours";
-        var picker = new ComboBox
+        var picker = new ChoiceBox
         {
             ItemsSource = choices,
             DisplayMemberPath = "Value",
             SelectedValuePath = "Key",
             SelectedValue = choices.ContainsKey(feed.RefreshHours) ? feed.RefreshHours : 0,
         };
-        Field(box, Tr("Automatic subscription refresh"), picker);
+        Field(box, "RefreshInterval", Tr("Automatic subscription refresh"), picker);
         return picker;
     }
 

@@ -1,5 +1,7 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 
 namespace Happy.Desktop;
@@ -137,17 +139,28 @@ public partial class Shell
         return (w, box);
     }
 
-    void Field(StackPanel box, string label, UIElement item)
+    static void LabelField(UIElement control, string id, TextBlock label)
     {
-        box.Children.Add(
-            new TextBlock
-            {
-                Text = label,
-                Margin = new Thickness(0, 14, 0, 6),
-                TextWrapping = TextWrapping.Wrap,
-            }
+        AutomationProperties.SetAutomationId(control, id);
+        AutomationProperties.SetLabeledBy(control, label);
+        BindingOperations.SetBinding(
+            control,
+            AutomationProperties.NameProperty,
+            new Binding(nameof(TextBlock.Text)) { Source = label }
         );
-        box.Children.Add(item);
+    }
+
+    void Field(StackPanel box, string id, string label, Control control, UIElement? row = null)
+    {
+        var caption = new TextBlock
+        {
+            Text = label,
+            Margin = new Thickness(0, 14, 0, 6),
+            TextWrapping = TextWrapping.Wrap,
+        };
+        LabelField(control, id, caption);
+        box.Children.Add(caption);
+        box.Children.Add(row ?? control);
     }
 
     void Finish(EditorDialog w, StackPanel box, Action save, string label = "Save")
