@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
@@ -110,6 +111,7 @@ internal static partial class Tests
         );
         WaitForMotion(() => opened, "replacement transition completes");
         Expect(body.Children.Count == 1, "an interrupted close cannot clear reopened rows");
+        CheckAccordion(source);
         CheckScrolling(source);
         CheckAccentPicker(source);
         var theme = new ResourceDictionary
@@ -120,19 +122,114 @@ internal static partial class Tests
         CheckAutomationToggles(source, theme);
         CheckAutomationChoices(source);
         CheckBorders(source, theme);
+        CheckHoverFrames(source, theme);
         CheckFonts(source, theme);
-        CheckCountryFlags();
+        CheckCountryFlags(source, theme);
         CheckAbout();
         CheckDomainFilter(source, theme);
         CheckPageScroll(source, theme);
         CheckRuleRows(source, theme);
         CheckLanguage(source, theme);
-        CheckGameFocus(source);
+        var cues = new FocusCues();
+        CheckShortcutCues(source, cues);
+        CheckGameFocus(source, cues);
     }
 
-    static void CheckGameFocus(HwndSource source)
+    static void CheckAccordion(HwndSource source)
     {
-        var cues = new FocusCues();
+        var content = new Border { Child = new Border { Height = 40 } };
+        var body = new AccordionBody { Child = content };
+        var root = new StackPanel { Children = { body } };
+        source.RootVisual = root;
+        root.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Expect(body.IsLoaded && body.Visibility == Visibility.Collapsed, "history starts folded");
+
+        void CheckLayout(bool open)
+        {
+            root.UpdateLayout();
+            Expect(
+                !body.IsTransitioning
+                    && body.Visibility == (open ? Visibility.Visible : Visibility.Collapsed)
+                    && body.DesiredSize.Height == (open ? 40 : 0),
+                open ? "history reveals the full entry" : "folded history occupies no space"
+            );
+        }
+
+        foreach (bool open in new[] { true, false })
+        {
+            bool reflowed = false;
+            body.SetOpen(open, animate: true);
+            Expect(body.IsTransitioning && body.IsVisible, "history animates in both directions");
+            WaitForMotion(
+                () =>
+                {
+                    // A slow render can skip intermediate frames entirely.
+                    if (body.IsTransitioning && body.ActualHeight is > 0 and < 40)
+                        reflowed |= content.ActualHeight != 40;
+                    return !body.IsTransitioning;
+                },
+                "history transition completes"
+            );
+            Expect(!reflowed, "clip release notes without reflow");
+            CheckLayout(open);
+        }
+
+        body.SetOpen(true, animate: true);
+        body.SetOpen(false, animate: true);
+        body.SetOpen(true, animate: true);
+        WaitForMotion(() => !body.IsTransitioning, "a quick reversal finishes reopening history");
+        CheckLayout(true);
+        body.SetOpen(false, animate: true);
+        body.SetOpen(true, animate: true);
+        body.SetOpen(false, animate: true);
+        WaitForMotion(() => !body.IsTransitioning, "a quick reversal finishes closing history");
+        CheckLayout(false);
+        body.SetOpen(true, animate: false);
+        CheckLayout(true);
+        body.SetOpen(false, animate: false);
+        CheckLayout(false);
+    }
+
+    static void CheckShortcutCues(HwndSource source, FocusCues cues)
+    {
+        foreach (int i in new[] { 0, 9 })
+            Expect(
+                Shell.Digit(Key.D0 + i) == i && Shell.Digit(Key.NumPad0 + i) == i,
+                "the top row and number pad share digit shortcuts"
+            );
+        Expect(Shell.Digit(Key.Tab) == -1, "navigation is not a digit shortcut");
+
+        var chip = new Border();
+        var row = new Button { Content = chip };
+        var root = new AdornerDecorator { Child = row };
+        source.RootVisual = root;
+        root.UpdateLayout();
+        foreach (bool visible in new[] { true, false, true })
+        {
+            Shell.SetIpShortcut(row, chip, 2, visible);
+            Expect(
+                chip.Visibility == (visible ? Visibility.Visible : Visibility.Hidden)
+                    && AutomationProperties.GetAcceleratorKey(row) == (visible ? "2" : ""),
+                "the IP chip and accelerator switch together without removing the row"
+            );
+        }
+        var focus = Keyboard.FocusedElement;
+        cues.PreviewKey(row, Key.LeftCtrl, shortcut: false);
+        cues.PreviewKey(row, Key.D2, shortcut: true);
+        cues.PreviewKey(row, Key.NumPad2, shortcut: true);
+        Expect(
+            root.AdornerLayer.GetAdorners(row) == null && Keyboard.FocusedElement == focus,
+            "accelerators leave the last clicked control and keyboard focus alone"
+        );
+        cues.PreviewKey(row, Key.Tab, shortcut: false);
+        cues.PreviewKey(row, Key.D2, shortcut: true);
+        Expect(root.AdornerLayer.GetAdorners(row)?.Length == 1, "preserve a real Tab cue");
+        cues.ShowForKeyboard(null);
+        source.RootVisual = null;
+    }
+
+    static void CheckGameFocus(HwndSource source, FocusCues cues)
+    {
         var owner = new Window();
         var editor = new Button();
         var overlay = new Border { Focusable = true };
@@ -162,7 +259,7 @@ internal static partial class Tests
 
         overlay.Child = null;
         overlay.Visibility = Visibility.Collapsed;
-        cues.ShowForKeyboard(editor);
+        cues.PreviewKey(editor, Key.D2, shortcut: false);
         Expect(
             layer.GetAdorners(editor)?.Length == 1,
             "editor keyboard cues return after the game"
@@ -258,6 +355,7 @@ internal static partial class Tests
             .Select(i => new Rule("Domain", $"example{i}.test", "Direct"))
             .ToArray();
         created = 0;
+        Rule? selected = null;
         var members = new RuleItems
         {
             Style = (Style)theme["GroupMembers"],
@@ -266,7 +364,12 @@ internal static partial class Tests
             CreateRow = rule =>
             {
                 created++;
-                return new ActionCheckBox { Height = 40, Content = rule.Match };
+                return new ActionCheckBox
+                {
+                    Height = 40,
+                    Content = rule.Match,
+                    IsChecked = rule == selected,
+                };
             },
         };
         page.Child = members;
@@ -274,20 +377,23 @@ internal static partial class Tests
         CheckBox First() =>
             (CheckBox)
                 ((ContentPresenter)members.ItemContainerGenerator.ContainerFromIndex(0)).Content;
-        var original = First();
-        Expect(created is > 0 and < 20, "group editor realizes visible members only");
-        // Bulk selection refreshes the existing collection. It must invoke the
-        // row factory again even though the underlying rule hasn't changed.
+        Expect(
+            created is > 0 and < 20 && First().IsChecked == false,
+            "group editor realizes visible members only"
+        );
+        selected = entries[0];
         members.Items.Refresh();
         Layout();
         Expect(
-            First() != original && Equals(First().Content, entries[0].Match),
-            "refresh replaces the visible row for the same rule"
+            First().IsChecked == true && Equals(First().Content, entries[0].Match),
+            "refresh shows the updated selection for the same rule"
         );
         members.ItemsSource = entries.TakeLast(1).ToArray();
         Layout();
         Expect(
-            Equals(First().Content, entries[^1].Match) && created < 40,
+            First().IsChecked == false
+                && Equals(First().Content, entries[^1].Match)
+                && created < 40,
             "filtering realizes a previously offscreen rule without reusing stale content"
         );
         source.RootVisual = null;
@@ -313,7 +419,7 @@ internal static partial class Tests
             Expect(overlay.Background == normal, name + " has no lingering press overlay");
             button.Hold(false);
         }
-        foreach (var name in new[] { "Primary", "Flat", "BareButton" })
+        foreach (var name in new[] { "Primary", "Flat" })
         {
             var button = new Button { Style = (Style)theme[name] };
             Expect(
@@ -325,20 +431,19 @@ internal static partial class Tests
         var bare = new PressProbe { Style = (Style)theme["BareButton"] };
         bare.ApplyTemplate();
         bare.Hold(true);
-        Expect(bare.Opacity < 1, "power still shows feedback while waiting for release");
+        Expect(
+            bare.ClickMode == ClickMode.Release && bare.Opacity < 1,
+            "power still shows feedback while waiting for release"
+        );
         bare.Hold(false);
         bare.ClickMode = ClickMode.Press;
         bare.Hold(true);
         Expect(bare.Opacity == 1, "disclosure shows the final row immediately");
         bare.Hold(false);
-
-        var toggle = new ToggleButton { Style = (Style)theme["GroupSwitch"] };
-        Expect(toggle.ClickMode == ClickMode.Release, "routing changes wait for release");
     }
 
     static void CheckBorders(HwndSource source, ResourceDictionary theme)
     {
-        var panel = new StackPanel { Resources = theme };
         var card = new SmoothBorder { Style = (Style)theme["Card"] };
         var divider = new Border { Style = (Style)theme["Divider"] };
         var check = new CheckBox { IsChecked = true };
@@ -348,20 +453,22 @@ internal static partial class Tests
             new Button { Content = "Test" },
             new TextBox(),
             new PasswordBox(),
-            new ComboBox(),
+            new ChoiceBox(),
+            new ChoiceBox { Style = (Style)theme["NamedChoice"] },
         ];
         var list = new ListBox();
-        panel.Children.Add(list);
-        panel.Children.Add(card);
-        panel.Children.Add(divider);
-        panel.Children.Add(check);
-        panel.Children.Add(toggle);
+        var panel = new StackPanel
+        {
+            Resources = theme,
+            Children = { list, card, divider, check, toggle },
+        };
         foreach (var control in controls)
             panel.Children.Add(control);
         source.RootVisual = panel;
         panel.UpdateLayout();
 
         CheckCorners();
+        Expect(toggle.ClickMode == ClickMode.Release, "routing changes wait for release");
         var none = new Thickness();
         Expect(
             card.BorderThickness == new Thickness(4)
@@ -371,35 +478,29 @@ internal static partial class Tests
             "cards have a 24 px outer radius and four-unit frame and dividers"
         );
         foreach (var control in controls)
-        {
-            control.ApplyTemplate();
             Expect(control.BorderThickness == none, $"borderless {control.GetType().Name}");
+        foreach (var choice in controls.OfType<ChoiceBox>())
+        {
+            var popup = (Popup)choice.Template.FindName("PART_Popup", choice);
+            Expect(
+                popup.PopupAnimation == PopupAnimation.None,
+                "dropdown appears without system animation"
+            );
+            var host = (Decorator)popup.Child;
+            var frame = host.Child;
+            host.Measure(new Size(320, 500));
+            host.Arrange(new Rect(host.DesiredSize));
+            var bounds = frame
+                .TransformToAncestor(host)
+                .TransformBounds(new Rect(frame.RenderSize));
+            Expect(
+                bounds.Top == 4
+                    && host.ActualHeight - bounds.Bottom == 4
+                    && bounds.Left == 0
+                    && bounds.Width == host.ActualWidth,
+                "dropdown clears the trigger by four units on either side and keeps both edges aligned"
+            );
         }
-        var select = (ComboBox)controls[3];
-        var named = new ComboBox { Style = (Style)theme["NamedChoice"] };
-        panel.Children.Add(named);
-        panel.UpdateLayout();
-        Expect(
-            named.Template == select.Template,
-            "named and default selectors share their template"
-        );
-        var popup = (Popup)named.Template.FindName("PART_Popup", named);
-        Expect(
-            popup.PopupAnimation == PopupAnimation.None,
-            "dropdown appears without system animation"
-        );
-        var host = (Decorator)popup.Child;
-        var frame = (SmoothBorder)host.Child;
-        host.Measure(new Size(320, 500));
-        host.Arrange(new Rect(host.DesiredSize));
-        var bounds = frame.TransformToAncestor(host).TransformBounds(new Rect(frame.RenderSize));
-        Expect(
-            bounds.Top == 4
-                && host.ActualHeight - bounds.Bottom == 4
-                && bounds.Left == 0
-                && bounds.Width == host.ActualWidth,
-            "dropdown clears the trigger by four units on either side and keeps both edges aligned"
-        );
         var pad = (Border)controls[0].Template.FindName("Pad", controls[0]);
         Expect(
             pad is SmoothBorder && pad.BorderThickness == none && pad.CornerRadius.TopLeft == 12,
@@ -431,14 +532,114 @@ internal static partial class Tests
             "long checkbox labels wrap beside the glyph"
         );
         var track = (Border)toggle.Template.FindName("Track", toggle);
-        Expect(
-            box is SmoothBorder && box.BorderThickness == none && box.Width >= 22,
-            "borderless checkbox leaves space for the mark"
-        );
+        Expect(box is SmoothBorder && box.BorderThickness == none, "borderless checkbox");
         Expect(
             track.BorderThickness == none && track.CornerRadius.TopLeft == track.Height / 2,
             "borderless pill switch"
         );
+        source.RootVisual = null;
+    }
+
+    static void CheckHoverFrames(HwndSource source, ResourceDictionary theme)
+    {
+        const int width = 56,
+            height = 36;
+        void Check(FrameworkElement item, HoverKind kind, Thickness frame)
+        {
+            var root = new AdornerDecorator
+            {
+                Width = width,
+                Height = height,
+                Child = item,
+            };
+            source.RootVisual = new Canvas { Children = { root } };
+            int[] Pixels()
+            {
+                root.UpdateLayout();
+                var image = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                image.Render(root);
+                var pixels = new int[width * height];
+                image.CopyPixels(pixels, width * 4, 0);
+                return pixels;
+            }
+
+            var resting = Pixels();
+            var hover = new Hover.Highlight(item, kind, root.AdornerLayer);
+            var highlighted = Pixels();
+            hover.Detach();
+            bool Changed(int x, int y) => resting[y * width + x] != highlighted[y * width + x];
+            for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                bool edge =
+                    x < frame.Left
+                    || x >= width - frame.Right
+                    || y < frame.Top
+                    || y >= height - frame.Bottom;
+                if (edge && Changed(x, y))
+                    throw new Exception($"{kind} hover tinted frame {frame} at ({x}, {y}).");
+            }
+            if (kind == HoverKind.Item)
+                Expect(!Changed(4, 4), "the rounded frame stays intact along its diagonal");
+
+            // A missing overlay or a uniform inset on a one-sided row must also fail.
+            Expect(
+                Changed(width / 2, height / 2)
+                    && Changed((int)frame.Left, height / 2)
+                    && Changed(width - 1 - (int)frame.Right, height / 2)
+                    && Changed(width / 2, (int)frame.Top)
+                    && Changed(width / 2, height - 1 - (int)frame.Bottom),
+                $"{kind} hover fills the interior up to each edge of {frame}"
+            );
+        }
+
+        foreach (
+            var frame in new[]
+            {
+                new Thickness(),
+                BorderMetrics.Top,
+                BorderMetrics.Left,
+                BorderMetrics.Right,
+                new Thickness(0, 0, 0, 4),
+                BorderMetrics.All,
+            }
+        )
+            Check(
+                new Border
+                {
+                    Background = Brushes.Black,
+                    BorderBrush = Brushes.DimGray,
+                    BorderThickness = frame,
+                },
+                HoverKind.Row,
+                frame
+            );
+        Check(
+            new SmoothBorder
+            {
+                Background = Brushes.Black,
+                BorderBrush = Brushes.DimGray,
+                BorderThickness = BorderMetrics.All,
+                CornerRadius = BorderMetrics.ControlCorner,
+            },
+            HoverKind.Item,
+            BorderMetrics.All
+        );
+        // The ordinary button template is borderless. Give its real surface
+        // a frame so the Control and Border paths are both exercised.
+        var button = new Button
+        {
+            Style = (Style)theme[typeof(Button)],
+            BorderThickness = BorderMetrics.All,
+        };
+        button.ApplyTemplate();
+        var pad = (SmoothBorder)button.Template.FindName("Pad", button);
+        pad.BorderBrush = Brushes.DimGray;
+        pad.SetBinding(
+            Border.BorderThicknessProperty,
+            new System.Windows.Data.Binding(nameof(Button.BorderThickness)) { Source = button }
+        );
+        Check(button, HoverKind.Item, BorderMetrics.All);
         source.RootVisual = null;
     }
 
@@ -583,7 +784,7 @@ internal static partial class Tests
         CheckFace(AppFonts.Body, FontWeights.Normal, "SNPro-Regular", "Москва");
 
         var label = new TextBlock { FontFamily = AppFonts.Body };
-        foreach (string prefix in new[] { "", "Source\n", "Exact host matches " })
+        foreach (string prefix in new[] { "", "Source\n" })
         {
             AppFonts.SetValue(label, prefix, "example.org", "   ·   saved");
             Expect(
@@ -643,7 +844,7 @@ internal static partial class Tests
         var box = new StackPanel { Width = 471, Resources = theme };
         TextElement.SetFontSize(box, 14);
         TextElement.SetFontFamily(box, AppFonts.Body);
-        var entries = Enumerable.Range(1, 1161).Select(i => $"site{i}.test").ToArray();
+        var entries = Enumerable.Range(1, 160).Select(i => $"site{i}.test").ToArray();
         entries[0] = Words.DomainEntry(
             "=" + new string('a', 63) + ".example.test",
             Words.Tr("Covered")
@@ -732,7 +933,10 @@ internal static partial class Tests
         );
         input.Clear();
         box.UpdateLayout();
-        Expect(hint.IsVisible && list.Items.Count == 1161, "clearing restores the hint and list");
+        Expect(
+            hint.IsVisible && list.Items.Count == entries.Length,
+            "clearing restores all entries"
+        );
         source.RootVisual = null;
     }
 

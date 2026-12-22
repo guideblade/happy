@@ -7,12 +7,16 @@ internal sealed record LogRecording(
     TrafficEntry[] Entries,
     DateTimeOffset[] Landmarks,
     bool Incomplete = false
-);
+)
+{
+    internal LogAppUpdate[] Updates { get; init; } = [];
+}
 
 internal sealed class LogArchive : IDisposable
 {
     const string Schema = "happy.logs.v1";
     const string Hour = "yyyy/MM/dd/HH";
+    const string UpdateSuffix = ".updates.jsonl";
     static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
     static readonly UTF8Encoding Utf8 = new(false, true);
 
@@ -107,6 +111,7 @@ internal sealed class LogArchive : IDisposable
                 time = e.Seen.ToLocalTime(),
                 pid = e.App.Pid,
                 started = e.App.Started,
+                userSid = e.App.UserSid,
                 name = e.App.Name,
                 path = e.App.Path,
                 routerPath = e.EnginePath,
@@ -138,6 +143,27 @@ internal sealed class LogArchive : IDisposable
                 ]
             )
         );
+
+    internal void AppUpdated(LogAppUpdate update) =>
+        Queue(() =>
+        {
+            if (
+                !LogAppUpdate.ValidVersion(update.Previous)
+                || !LogAppUpdate.ValidVersion(update.Current)
+            )
+                throw new InvalidDataException();
+            var line = JsonSerializer.Serialize(
+                new
+                {
+                    schema = Schema,
+                    type = "app-update",
+                    time = update.At.ToLocalTime(),
+                    previous = update.Previous,
+                    current = update.Current,
+                }
+            );
+            Write(Key(update.At), update.At, [line], updates: true);
+        });
 
     static bool Exists(string path, bool directory)
     {
@@ -185,7 +211,7 @@ internal sealed class LogArchive : IDisposable
             : null;
     }
 
-    void Write(string key, DateTimeOffset first, IEnumerable<string> lines)
+    void Write(string key, DateTimeOffset first, IEnumerable<string> lines, bool updates = false)
     {
         string folder = Root;
         Folder(folder);
@@ -194,7 +220,7 @@ internal sealed class LogArchive : IDisposable
             folder = Path.Combine(folder, part);
             Folder(folder);
         }
-        var path = Path.Combine(folder, key[^2..] + ".jsonl");
+        var path = Path.Combine(folder, key[^2..] + (updates ? UpdateSuffix : ".jsonl"));
         bool exists = Exists(path, false);
         var earliest = exists ? Earliest(path) : null;
         using (
@@ -220,20 +246,26 @@ internal sealed class LogArchive : IDisposable
         Remember(path, earliest is { } value && value < first ? value : first);
     }
 
-    static IEnumerable<(string Line, DateTimeOffset Time)> Rows(Stream file, string key)
+    static bool IsUpdateFile(string path) =>
+        path.EndsWith(UpdateSuffix, StringComparison.OrdinalIgnoreCase);
+
+    static IEnumerable<(string Line, DateTimeOffset Time)> Rows(FileStream file, string key)
     {
+        bool updates = IsUpdateFile(file.Name);
         using var reader = new StreamReader(file, Utf8, false, leaveOpen: true);
         while (reader.ReadLine() is { } line)
-            yield return (line, Timestamp(line, key));
+        {
+            using var json = JsonDocument.Parse(line);
+            yield return (line, Timestamp(json.RootElement, key, updates, out _));
+        }
     }
 
-    static DateTimeOffset Timestamp(string line, string key)
-    {
-        using var json = JsonDocument.Parse(line);
-        return Timestamp(json.RootElement, key);
-    }
-
-    static DateTimeOffset Timestamp(JsonElement row, string key)
+    static DateTimeOffset Timestamp(
+        JsonElement row,
+        string key,
+        bool updates,
+        out LogAppUpdate? update
+    )
     {
         if (
             row.ValueKind != JsonValueKind.Object
@@ -242,14 +274,33 @@ internal sealed class LogArchive : IDisposable
             || schema.GetString() != Schema
             || !row.TryGetProperty("type", out var type)
             || type.ValueKind != JsonValueKind.String
-            || type.GetString() is not ("connection" or "rules-applied")
+            || (
+                updates
+                    ? !type.ValueEquals("app-update") || row.EnumerateObject().Count() != 5
+                    : type.GetString() is not ("connection" or "rules-applied")
+            )
             || !row.TryGetProperty("time", out var time)
             || time.ValueKind != JsonValueKind.String
             || !time.TryGetDateTimeOffset(out var at)
             || at.ToString(Hour, Invariant) != key
         )
             throw new InvalidDataException();
+        update = updates
+            ? new LogAppUpdate(at, VersionField(row, "previous"), VersionField(row, "current"))
+            : null;
         return at;
+    }
+
+    static string VersionField(JsonElement row, string key)
+    {
+        if (
+            !row.TryGetProperty(key, out var field)
+            || field.ValueKind != JsonValueKind.String
+            || field.GetString() is not { } value
+            || !LogAppUpdate.ValidVersion(value)
+        )
+            throw new InvalidDataException();
+        return value;
     }
 
     bool ReadHour(
@@ -259,10 +310,12 @@ internal sealed class LogArchive : IDisposable
         DateTimeOffset from,
         DateTimeOffset through,
         List<TrafficEntry> entries,
-        List<DateTimeOffset> landmarks
+        List<DateTimeOffset> landmarks,
+        List<LogAppUpdate> updates
     )
     {
         using var file = File.OpenRead(path);
+        bool updateFile = IsUpdateFile(path);
         bool complete = true;
         foreach (var line in Lines(file, buffer))
         {
@@ -270,10 +323,12 @@ internal sealed class LogArchive : IDisposable
             {
                 using var doc = JsonDocument.Parse(line);
                 var row = doc.RootElement;
-                var at = Timestamp(row, key);
+                var at = Timestamp(row, key, updateFile, out var update);
                 if (at < from || at > through)
                     continue;
-                if (row.GetProperty("type").GetString() == "rules-applied")
+                if (update != null)
+                    updates.Add(update);
+                else if (row.GetProperty("type").GetString() == "rules-applied")
                     landmarks.Add(at);
                 else
                     entries.Add(Decode(row, at));
@@ -305,6 +360,7 @@ internal sealed class LogArchive : IDisposable
         {
             var entries = new List<TrafficEntry>();
             var landmarks = new List<DateTimeOffset>();
+            var updates = new List<LogAppUpdate>();
             bool incomplete = false;
             try
             {
@@ -320,7 +376,8 @@ internal sealed class LogArchive : IDisposable
                             from,
                             through,
                             entries,
-                            landmarks
+                            landmarks,
+                            updates
                         );
                     }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -341,6 +398,9 @@ internal sealed class LogArchive : IDisposable
                         landmarks.Order().ToArray(),
                         incomplete
                     )
+                    {
+                        Updates = updates.OrderBy(update => update.At).ToArray(),
+                    }
                 );
             }
         }
@@ -375,9 +435,8 @@ internal sealed class LogArchive : IDisposable
                 || midnight.Ticks + TimeSpan.TicksPerDay <= lo
             )
                 continue;
-            foreach (var file in Directory.EnumerateFiles(day, "??.jsonl", Local))
+            foreach (var (file, key) in HourFiles(day, date))
             {
-                string key = date + "/" + Path.GetFileNameWithoutExtension(file);
                 if (
                     DateTime.TryParseExact(key, Hour, Invariant, DateTimeStyles.None, out var hour)
                     && hour.Ticks <= hi
@@ -478,6 +537,7 @@ internal sealed class LogArchive : IDisposable
             destination = Text("destination"),
             via = Text("via");
         string? name = Optional("name"),
+            userSid = Optional("userSid"),
             routeName = Optional("routeName");
         var id = row.GetProperty("pid");
         int? pid = id.ValueKind == JsonValueKind.Null ? null : id.GetInt32();
@@ -488,7 +548,10 @@ internal sealed class LogArchive : IDisposable
         // Guard sometimes supplies a process label instead of a path. Keep it
         // as evidence, but never use a label as an editable app executable.
         if (pid == null && path == router && !Executable(path))
+        {
             path = "";
+            userSid = null;
+        }
         if (
             !Executable(path)
             || router.Length > 32767
@@ -497,6 +560,18 @@ internal sealed class LogArchive : IDisposable
             || pid != null && path.Length == 0
             || started > at
             || (started != null && pid == null)
+            || (
+                userSid != null
+                && (
+                    userSid.Length > 184
+                    || (
+                        pid == null
+                        && (path.Length == 0 || path != router || !Rule.ValidAccount(userSid))
+                    )
+                    || !userSid.StartsWith("S-1-", StringComparison.Ordinal)
+                    || new System.Security.Principal.SecurityIdentifier(userSid).Value != userSid
+                )
+            )
             || network is not ("tcp" or "udp")
             || !Destination(destination)
             || (via is not ("Direct" or "Block") && !Guid.TryParseExact(via, "N", out _))
@@ -512,7 +587,8 @@ internal sealed class LogArchive : IDisposable
             pid,
             null,
             null,
-            started
+            started,
+            userSid
         );
         return new(
             at,
@@ -572,6 +648,19 @@ internal sealed class LogArchive : IDisposable
                 && Path.GetFileName(path).All(char.IsAsciiDigit)
             );
 
+    // Keep app updates out of the decision files. Older editors validate
+    // every row before appending to or rotating an existing hour.
+    static IEnumerable<(string Path, string Key)> HourFiles(string day, string date)
+    {
+        foreach (var file in Directory.EnumerateFiles(day, "*.jsonl", Local))
+        {
+            var name = Path.GetFileName(file);
+            int suffix = IsUpdateFile(name) ? UpdateSuffix.Length : ".jsonl".Length;
+            if (name.Length == 2 + suffix)
+                yield return (file, date + "/" + name[..2]);
+        }
+    }
+
     bool Prune(DateTimeOffset? cutoff)
     {
         if (!Exists(Root, true))
@@ -587,10 +676,10 @@ internal sealed class LogArchive : IDisposable
         foreach (var year in Folders(Root, 4))
         foreach (var month in Folders(year, 2))
         foreach (var day in Folders(month, 2))
-        foreach (var file in Directory.EnumerateFiles(day, "??.jsonl", Local))
+        foreach (
+            var (file, key) in HourFiles(day, Path.GetRelativePath(Root, day).Replace('\\', '/'))
+        )
         {
-            string key = Path.GetRelativePath(Root, Path.ChangeExtension(file, null))
-                .Replace('\\', '/');
             if (
                 !DateTime.TryParseExact(key, Hour, Invariant, DateTimeStyles.None, out var hour)
                 || hour >= limit

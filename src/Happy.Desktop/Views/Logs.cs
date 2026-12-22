@@ -24,6 +24,8 @@ public partial class Shell
     (RouteSnapshot? Routes, bool Russian) logPresentation;
     (DateTimeOffset From, DateTimeOffset To)? displayedPeriod;
     readonly Dictionary<string, LogRow> logGroups = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<AppScope, StackPanel> logScopes = [];
+    readonly HashSet<AppScope> foldedLogScopes = [];
 
     const int FirstLogPage = 12;
 
@@ -76,7 +78,8 @@ public partial class Shell
         string Label,
         string Caption = "",
         string? Detail = null,
-        bool Technical = false
+        bool Technical = false,
+        (string Sid, RouteDecision Route)? AccountRule = null
     );
 
     sealed class LogRow(Button header, LogRow? parent, bool unidentified)
@@ -85,6 +88,7 @@ public partial class Shell
         public LogRow? Parent => parent;
         public bool IsProcess => Parent != null;
         public bool Unidentified => unidentified;
+        public int Depth { get; init; }
         public Border Frame => (Border)Panel.Children[0];
         public Grid Cells { get; } = Columns();
         public Grid Links { get; } = Columns();
@@ -197,6 +201,7 @@ public partial class Shell
         logSelection.Update(logSnapshot);
         LogPlot.Clear();
         logGroups.Clear();
+        logScopes.Clear();
         LogRows.Children.Clear();
         LogSearch.Clear();
         LogScroll.ScrollToTop();
@@ -240,6 +245,8 @@ public partial class Shell
                 incompleteRecording = recording.Incomplete;
                 foreach (var time in recording.Landmarks)
                     logEntries.Applied(time);
+                foreach (var update in recording.Updates)
+                    logEntries.AppUpdated(update);
                 logEntries.Update(now, recording.Entries);
                 displayedPeriod = null;
                 LogPlot.Restore(recording);
@@ -303,6 +310,7 @@ public partial class Shell
             logSnapshot = [];
             logSelection.Update(logSnapshot);
             logGroups.Clear();
+            logScopes.Clear();
             LogRows.Children.Clear();
         }
     }
@@ -385,10 +393,7 @@ public partial class Shell
                 : count == 1 ? " there was "
                 : " there were ";
             LogCount.Text = count.ToString("N0", DisplayCulture);
-            LogUnit.Text =
-                Ru ? Plural(count, " приложение", " приложения", " приложений")
-                : count == 1 ? " app"
-                : " apps";
+            LogUnit.Text = LogAppUnit(count);
         }
         AutomationProperties.SetItemStatus(LogPlot, LogCaption.Text);
         LogPlot.Display(logEntries, now, latest);
@@ -408,7 +413,14 @@ public partial class Shell
 
     async void UpdateRouter(object sender, RoutedEventArgs e)
     {
-        if (busy || !LogUpdateRouter.IsEnabled || logMonitor?.State != TrafficState.UpdateRequired)
+        if (
+            busy
+            || !LogUpdateRouter.IsEnabled
+            || (
+                logMonitor?.State != TrafficState.UpdateRequired
+                && !Machine.NeedsScopedRouterUpdate(policy)
+            )
+        )
             return;
         var service = Machine.State();
         if (service.Mode != "ON" || service.State is not ("READY" or "DIRECT"))
@@ -432,8 +444,14 @@ public partial class Shell
         var state = logMonitor?.State;
         if (updatingRouter)
             state = TrafficState.Connecting;
+        bool accountUpdate = !updatingRouter && Machine.NeedsScopedRouterUpdate(policy);
+        LogUpgradeTitle.Text = accountUpdate
+            ? Tr("Update the router to apply account rules")
+            : Tr("Update the router to view logs");
         LogUpgrade.Visibility =
-            state == TrafficState.UpdateRequired ? Visibility.Visible : Visibility.Collapsed;
+            state == TrafficState.UpdateRequired || accountUpdate
+                ? Visibility.Visible
+                : Visibility.Collapsed;
         LogScroll.Visibility =
             logEntries.Count == 0
             && state is TrafficState.UpdateRequired or TrafficState.TrialUpdate
@@ -473,7 +491,10 @@ public partial class Shell
             );
         if (incompleteRecording && LogNotice.Text.Length == 0)
             LogNotice.Text = Tr("Some saved recordings couldn’t be loaded.");
-        LogClear.IsEnabled = logEntries.Count != 0 || logEntries.Landmarks.Count != 0;
+        LogClear.IsEnabled =
+            logEntries.Count != 0
+            || logEntries.Landmarks.Count != 0
+            || logEntries.Updates.Count != 0;
         LogChart.Visibility =
             LogClear.IsEnabled
             || logEntries.Marker != null
@@ -544,6 +565,8 @@ public partial class Shell
                 " ",
                 a.Path,
                 a.Name,
+                ScopeLabel(AppScope.For(a.Path)),
+                LogAccount(a.UserSid),
                 a.Pid,
                 a.Pid == null && a.Path.Length > 0 ? Tr("No PID recorded") : "",
                 a.ParentPath,
@@ -554,6 +577,7 @@ public partial class Shell
                 e.Destination,
                 Observed(e),
                 a.Path.Length == 0 ? "" : AppRoute(a.Path),
+                a.UserSid == null ? "" : AppRoute(a.Path, a.UserSid),
                 Expected(e),
                 LogIssue(e.Issue),
                 e.Expected?.Match?.Match,
@@ -564,18 +588,86 @@ public partial class Shell
 
     void RenderLogs(LogRow? toggled = null)
     {
+        bool translate = logPresentation.Russian != Ru;
         logPresentation = (logRoutes, Ru);
         logSelection.Update(logSnapshot);
         string query = LogSearch.Text.Trim();
         var groups = logSelection
             .Pages(this, query)
             .ToLookup(batch => batch.App.Path, StringComparer.OrdinalIgnoreCase);
-        SyncLogRows(LogRows, logGroups, groups, ToggleLogRow, null, toggled);
+        bool changed = SyncLogRows(LogRows, logGroups, groups, ToggleLogRow, null, toggled);
+        if (changed || translate)
+            ArrangeLogScopes();
         ShowLogState();
     }
 
+    StackPanel LogScopePanel(AppScope scope)
+    {
+        if (!logScopes.TryGetValue(scope, out var panel))
+            logScopes.Add(scope, panel = new StackPanel());
+        return panel;
+    }
+
+    void ToggleLogScope(AppScope scope)
+    {
+        if (!foldedLogScopes.Add(scope))
+            foldedLogScopes.Remove(scope);
+        ArrangeLogScopes();
+    }
+
+    // Keep headings and apps attached during live updates, even while folded.
+    // The unidentified bucket belongs to Unknown but isn't a distinct app.
+    void ArrangeLogScopes()
+    {
+        int unknownRows = logScopes.GetValueOrDefault(AppScope.Unknown)?.Children.Count ?? 0;
+        int unknownApps = unknownRows - (logGroups.ContainsKey("") ? 1 : 0);
+        if (unknownRows > 0)
+            LogScopePanel(AppScope.Global);
+        int index = 0;
+        foreach (var scope in AppScope.Options)
+        {
+            if (!logScopes.TryGetValue(scope, out var panel))
+                continue;
+            var header = panel.Parent == LogRows ? (ScopeHeader)LogRows.Children[index] : null;
+            if (panel.Children.Count == 0 && !(scope == AppScope.Global && unknownRows > 0))
+            {
+                if (header != null)
+                    LogRows.Children.RemoveRange(index, 2);
+                logScopes.Remove(scope);
+                continue;
+            }
+            int count =
+                scope == AppScope.Unknown
+                    ? unknownApps
+                    : panel.Children.Count + (scope == AppScope.Global ? unknownApps : 0);
+            bool open = !foldedLogScopes.Contains(scope);
+            bool hidden = scope == AppScope.Unknown && foldedLogScopes.Contains(AppScope.Global);
+            if (header == null || header.Russian != Ru)
+            {
+                if (header != null)
+                    LogRows.Children.RemoveAt(index);
+                header = ScopeHeading(
+                    scope,
+                    index == 0,
+                    count,
+                    true,
+                    () => ToggleLogScope(scope),
+                    open
+                );
+                LogRows.Children.Insert(index, header);
+                if (panel.Parent == null)
+                    LogRows.Children.Insert(index + 1, panel);
+            }
+            else
+                header.Update(index == 0, count);
+            header.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
+            panel.Visibility = hidden || !open ? Visibility.Collapsed : Visibility.Visible;
+            index += 2;
+        }
+    }
+
     // Leave surviving rows in place, including their focus and disclosure state.
-    void SyncLogRows<TKey>(
+    bool SyncLogRows<TKey>(
         StackPanel panel,
         Dictionary<TKey, LogRow> rows,
         ILookup<TKey, LogBatch> groups,
@@ -585,10 +677,13 @@ public partial class Shell
     )
         where TKey : notnull
     {
+        bool changed = false;
         foreach (var key in rows.Keys.Where(key => !groups.Contains(key)).ToArray())
         {
-            panel.Children.Remove(rows[key].Panel);
+            var old = rows[key].Panel;
+            ((StackPanel)old.Parent).Children.Remove(old);
             rows.Remove(key);
+            changed = true;
         }
         bool hasUnidentified = rows.Values.Any(row => row.Unidentified);
         foreach (var group in groups)
@@ -607,25 +702,32 @@ public partial class Shell
                 var app = group.First().App;
                 bool process = parent != null;
                 bool unidentified = process ? app.Pid == null : app.Path.Length == 0;
-                row = new LogRow(button, parent, unidentified);
+                var scope = process ? null : AppScope.For(app.Path);
+                row = new LogRow(button, parent, unidentified)
+                {
+                    Depth = (parent?.Depth ?? BorderMetrics.ScopeDepth(scope!)) + 1,
+                };
                 row.Frame.BorderBrush = Paint("Line");
                 // The disclosure button spans the row underneath the clickable
                 // route. Keep the button in place on each poll to retain focus.
                 button.Content = row.Cells;
                 row.Frame.Child = new Grid { Children = { button, row.Links } };
-                const double inset = BorderMetrics.RuleInset;
                 button.Padding = row.Links.Margin = new Thickness(
-                    inset,
+                    BorderMetrics.TableInset,
                     process ? 8 : 11,
-                    inset,
+                    BorderMetrics.TableInset,
                     process ? 9 : 11
                 );
                 row.Cells.MinHeight = process ? 30 : 34;
                 rows.Add(key, row);
                 // Keep the single unassigned bucket last even as new apps and
                 // PIDs arrive. Never move the rows the user is inspecting.
-                panel.Children.Insert(panel.Children.Count - (hasUnidentified ? 1 : 0), row.Panel);
+                var target = scope == null ? panel : LogScopePanel(scope);
+                bool beforeLast = hasUnidentified && (process || scope == AppScope.Unknown);
+                target.Children.Insert(target.Children.Count - (beforeLast ? 1 : 0), row.Panel);
+                changed = true;
                 hasUnidentified |= unidentified;
+                row.Frame.BorderThickness = BorderMetrics.Top;
                 Hover.SetKind(row.Frame, HoverKind.Row);
             }
             if (
@@ -639,9 +741,7 @@ public partial class Shell
             row.Entries = group.ToArray();
             DrawLogRow(row, toggled);
         }
-        foreach (var row in rows.Values)
-            row.Frame.BorderThickness =
-                panel.Children[0] == row.Panel ? new Thickness() : BorderMetrics.Top;
+        return changed;
     }
 
     void ToggleLogRow(string path) => ToggleLogGroup(logGroups[path]);
@@ -740,18 +840,12 @@ public partial class Shell
             return;
         }
         row.Displayed = header;
-        var arrow = Glyph(ClosedSymbol, 10, Paint("Muted"));
-        arrow.Margin = open ? new Thickness(0, 0, 12, 0) : BorderMetrics.LeadingNarrowIcon(12);
+        var arrow = Glyph(ClosedSymbol, BorderMetrics.DisclosureSize, Paint("Muted"));
+        arrow.Margin = BorderMetrics.DisclosureMargin(open);
         arrow.RenderTransformOrigin = new Point(.5, .5);
         arrow.RenderTransform = new RotateTransform(open ? 90 : 0);
         var identity = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
-        if (row.IsProcess)
-            identity.Margin = new Thickness(
-                BorderMetrics.DetailInset - BorderMetrics.RuleInset,
-                0,
-                0,
-                0
-            );
+        identity.Margin = new Thickness(BorderMetrics.NestedOffset(row.Depth), 0, 0, 0);
         identity.Children.Add(arrow);
         var title = new StackPanel();
         var caption = LogText(name);
@@ -850,7 +944,12 @@ public partial class Shell
         var more = new Button
         {
             Style = Theme("BareButton"),
-            Padding = new Thickness(BorderMetrics.DetailInset, 10, 0, 10),
+            Padding = new Thickness(
+                BorderMetrics.InlineInset(row.Depth + 1),
+                10,
+                BorderMetrics.TableInset,
+                10
+            ),
             Content = Tr("Show older connections"),
         };
         more.Click += (_, _) => SetLogPage(row, row.VisibleDetails + 24);
@@ -864,10 +963,10 @@ public partial class Shell
         row.Panel.Children.Add(moreRow);
     }
 
-    string AppRoute(string path) =>
-        logRoutes?.App(path) is { } rule
+    string AppRoute(string path, string? userSid = null) =>
+        logRoutes?.App(path, userSid) is { } rule
             ? LogRoute(rule.Via, false)
-            : LogRoute(policy.DefaultRoute, true);
+            : LogRoute(policy.DefaultFor(userSid), true);
 
     LogBadge RecordedBadge(TrafficEntry[] entries)
     {
@@ -880,17 +979,55 @@ public partial class Shell
         return new(names.Length == 1 ? entries[0].Via : "", RouteSummary(names));
     }
 
+    // An inherited route already has a link on the global line. A personal
+    // default only applies when no explicit app rule wins for this owner.
+    internal static RouteDecision? LogAccountOverride(
+        Policy policy,
+        RouteSnapshot? routes,
+        string path,
+        string sid
+    )
+    {
+        if (routes?.App(path, sid) is { } app)
+            return app.Match?.UserSid == sid ? app : null;
+        return policy.UserDefaults.ContainsKey(sid) ? routes?.DefaultFor(sid) : null;
+    }
+
     IEnumerable<LogBadge> AppExceptions(TrafficEntry[] entries, RouteDecision? saved)
     {
-        var exceptions = entries
-            .Where(e =>
-                e.Via != (saved?.Via ?? policy.DefaultRoute)
-                || e.Fallback != (saved == null)
+        // A shared installation can have multiple active account overrides.
+        // Keep the global link first, then one stable link per observed SID.
+        var personal = new Dictionary<string, RouteDecision?>();
+        foreach (var entry in entries)
+        {
+            if (entry.App.UserSid is not { } sid || personal.ContainsKey(sid))
+                continue;
+            personal.Add(sid, LogAccountOverride(policy, logRoutes, entry.App.Path, sid));
+        }
+        foreach (var (sid, decision) in personal.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            if (decision == null)
+                continue;
+            yield return new(
+                decision.Via,
+                LogRoute(decision.Via, decision.Match == null),
+                ScopeLabel(RuleScopeFor(sid)),
+                AccountRule: (sid, decision)
+            );
+        }
+
+        bool IsException(TrafficEntry entry)
+        {
+            var effective = entry.App.UserSid is { } sid ? personal[sid] ?? saved : saved;
+            return entry.Via != (effective?.Via ?? policy.DefaultRoute)
+                || entry.Fallback != (effective?.Match == null)
                 || (
-                    e.RecordedRouteName != null
-                    && e.RecordedRouteName != policy.Names.GetValueOrDefault(e.Via)
-                )
-            )
+                    entry.RecordedRouteName != null
+                    && entry.RecordedRouteName != policy.Names.GetValueOrDefault(entry.Via)
+                );
+        }
+        var exceptions = entries
+            .Where(IsException)
             .GroupBy(RecordedRoute)
             .OrderBy(g => g.Key.Order)
             .ToArray();
@@ -931,6 +1068,13 @@ public partial class Shell
         var old = row.Badges;
         row.Badges = badges;
         // Preserve the app rule button at the top and any issue note at the end.
+        static string Caption(LogBadge[] items, int i) =>
+            i > 0
+            && items[i].AccountRule == null
+            && items[i - 1].AccountRule == null
+            && items[i - 1].Caption == items[i].Caption
+                ? ""
+                : items[i].Caption;
         if (old.Length > badges.Length)
             children.RemoveRange(offset + badges.Length, old.Length - badges.Length);
         for (int i = 0; i < badges.Length; i++)
@@ -938,17 +1082,19 @@ public partial class Shell
             var item = badges[i];
             if (i < old.Length)
             {
-                if (old[i] == item && (i == 0 || old[i - 1].Caption == badges[i - 1].Caption))
+                if (old[i] == item && Caption(old, i) == Caption(badges, i))
                     continue;
                 children.RemoveAt(offset + i);
             }
-            var badge = ObservedBadge(item.Via, item.Label);
+            FrameworkElement badge = item.AccountRule is { } account
+                ? RuleBadgeLink(row.Entries[0].Latest, account.Route, account.Sid)
+                : ObservedBadge(item.Via, item.Label);
             if (!canLink)
             {
                 children.Insert(i, badge);
                 continue;
             }
-            badge.IsHitTestVisible = false;
+            badge.IsHitTestVisible = item.AccountRule != null;
             FrameworkElement detail = badge;
             if (item.Detail != null)
             {
@@ -959,8 +1105,7 @@ public partial class Shell
                 match.Margin = new Thickness(BorderMetrics.RelatedGap, 0, 0, 0);
                 detail = new DockPanel { Children = { badge, match } };
             }
-            var label = i > 0 && badges[i - 1].Caption == item.Caption ? "" : item.Caption;
-            var line = LogRouteLine(label, detail);
+            var line = LogRouteLine(Caption(badges, i), detail, item.AccountRule != null);
             line.Margin = new Thickness(0, BorderMetrics.RelatedGap, 0, 0);
             children.Insert(offset + i, line);
         }
@@ -1011,7 +1156,7 @@ public partial class Shell
         return column;
     }
 
-    Grid LogRouteLine(string label, FrameworkElement value)
+    Grid LogRouteLine(string label, FrameworkElement value, bool account = false)
     {
         var caption = new TextBlock
         {
@@ -1019,8 +1164,15 @@ public partial class Shell
             Text = label,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, BorderMetrics.RelatedGap, 0),
-            IsHitTestVisible = false,
+            IsHitTestVisible = account,
         };
+        if (account)
+        {
+            caption.FontFamily = AppFonts.UserText;
+            caption.TextWrapping = TextWrapping.NoWrap;
+            caption.TextTrimming = TextTrimming.CharacterEllipsis;
+            TooltipWhenTrimmed(caption);
+        }
         Grid.SetColumn(value, 1);
         return new Grid
         {
@@ -1041,22 +1193,26 @@ public partial class Shell
         return badge;
     }
 
-    Button RuleBadgeLink(TrafficEntry entry, RouteDecision? saved)
+    Button RuleBadgeLink(TrafficEntry entry, RouteDecision? saved, string? userSid = null)
     {
         // Edit an existing disabled app rule rather than duplicating its path.
         var rule = saved?.Match
             ?? policy
-                .Rules.Where(r => r.Type == "App" && r.Fits(entry.App.Path, ""))
+                .Rules.Where(r =>
+                    r.Type == "App" && r.UserSid == userSid && r.Fits(entry.App.Path, "", userSid)
+                )
                 .OrderByDescending(r => r.Rank)
                 .FirstOrDefault();
         var source = saved?.Source;
         // Pausing a VPN can change the decision without changing the rule.
-        var via = saved?.Match?.Via ?? policy.DefaultRoute;
-        var label = LogRoute(via, saved == null);
+        var via = saved?.Match?.Via ?? saved?.Via ?? policy.DefaultFor(userSid);
+        var label = LogRoute(via, saved?.Match == null);
         string hint =
             source != null ? Tr("Manage list") + " · " + LogListName(source)
             : rule != null ? Tr("Edit rule") + " · " + rule.Match
             : Tr("Add a rule for this app. The default stays unchanged.") + "\n" + entry.App.Path;
+        if ((rule?.UserSid ?? userSid) is { } sid)
+            hint += " · " + ScopeLabel(RuleScopeFor(sid));
         var badge = RouteBadge(via, label);
         badge.MaxWidth = double.PositiveInfinity;
         var button = new Button
@@ -1070,7 +1226,7 @@ public partial class Shell
             ToolTip = hint + "\n" + label,
         };
         AutomationProperties.SetName(button, label + " · " + hint);
-        button.Click += (_, _) => OpenLogRule(entry, rule, source);
+        button.Click += (_, _) => OpenLogRule(entry, rule, source, userSid);
         return button;
     }
 
@@ -1105,7 +1261,7 @@ public partial class Shell
         };
     }
 
-    void OpenLogRule(TrafficEntry entry, Rule? rule, string? source)
+    void OpenLogRule(TrafficEntry entry, Rule? rule, string? source, string? userSid)
     {
         if (busy || editingLogRule)
             return;
@@ -1129,7 +1285,7 @@ public partial class Shell
             }
             else
             {
-                var draft = new Rule("App", entry.App.Path, policy.DefaultRoute);
+                var draft = new Rule("App", entry.App.Path, policy.DefaultFor(userSid), userSid);
                 RuleForm(null, false, draft: draft);
             }
         }

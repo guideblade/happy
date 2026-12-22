@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using Microsoft.Win32;
 
 namespace Happy.Platform;
 
@@ -16,13 +17,47 @@ static partial class Machine
     static string SwitchPath => Path.Combine(Root, "Switch.exe");
     const string PowerOnlyHash = "19B41EA10750E57C3A889737C37C125323FB333D1C28869D3347C50BB5D316E1";
     static string RuleMarker => Path.Combine(Root, "rules.ready");
+    static string ReadyFile => Path.Combine(Root, "ready.txt");
     static string ScopeFile => Path.Combine(Private, "rules.scope");
     internal static bool RulesEnabled => File.Exists(RuleMarker);
     static string Config => Path.Combine(Private, "config.bin");
     public static string StateFile => Path.Combine(Root, "status.txt");
     public static string InstallLog => Path.Combine(PolicyStore.Home, "setup-status.txt");
-    public static bool Installed =>
-        File.Exists(Guard) && File.Exists(Path.Combine(Root, "ready.txt"));
+    public static bool Installed => File.Exists(Guard) && File.Exists(ReadyFile);
+
+    internal const string ScopedUpdateMessage =
+        "Update the router or disconnect and reconnect Happy before applying account-specific rules.";
+
+    // Private is inaccessible to the editor. The protected public marker is
+    // written last, after the engine and any authorized worker are in place.
+    static bool ScopedRouterReady(bool userDefaults = false)
+    {
+        try
+        {
+            if (File.ReadAllText(ReadyFile) != Engine.Hash)
+                return false;
+            if (!userDefaults)
+                return true;
+            // The first SID-aware installation used the same router binary,
+            // but its Guard and rule worker predate account defaults. Both
+            // helpers are provisioned together before writing the marker.
+            using var guard = File.OpenRead(Guard);
+            return Convert.ToHexString(SHA256.HashData(guard)) == Native.Hash;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool RequiresScopedRouter(Policy policy) =>
+        policy.UserDefaults.Count > 0 || policy.EnabledPersonalRules().Any(r => r.UserSid != null);
+
+    internal static bool NeedsScopedRouterUpdate(Policy policy) =>
+        MissingScopedRouter(policy) && State() is { Mode: "ON", State: "DIRECT" or "READY" };
+
+    internal static bool MissingScopedRouter(Policy policy) =>
+        RequiresScopedRouter(policy) && !ScopedRouterReady(policy.UserDefaults.Count > 0);
 
     public record Counts(uint Missing, uint Dns, uint Denied, uint Reset, uint Timeout);
 
@@ -98,12 +133,26 @@ static partial class Machine
     // use the same control protocol. Only accept their exact hashes in Program Files.
     // Copy() still requires the current build's hash for every newly provisioned file.
     const string FirstObserver = "1C2760BAC45EBCEC662449050FF18222D05F0FAD046A058C6C9A88B8CD27AEA3";
+    const string FirstAccountObserver =
+        "3586E705E689F4B6D87DB74B83ACA5EAFDAE1E2000727651CE74F32CAB4B15EA";
+    const string Observer110 = "59B0649AD9D1A604204055C82709B9A8204E3183EF4C91D31B4C87BFC1834D75";
+    const string LocalObserver110 =
+        "CB208568254AD8CC4559FAD973ADD04A294495A7334AD6BAA3F748CD685E4733";
     const string PreviousGuard = "FCBEFB92DB2683826CF7C161BD9DDD03A8375AFEA691A34A911165EA6F4CFF79";
     const string ReplacementGuard =
         "67BB2098D2E65F7E018B794465F20D355D1434E9D7F7CD9692943A0862EDDC91";
 
     static void VerifyInstalledGuard() =>
-        Engine.Verify(Guard, Native.Hash, FirstObserver, PreviousGuard, ReplacementGuard);
+        Engine.Verify(
+            Guard,
+            Native.Hash,
+            FirstAccountObserver,
+            Observer110,
+            LocalObserver110,
+            FirstObserver,
+            PreviousGuard,
+            ReplacementGuard
+        );
 
     internal static bool NeedsRouterUpdate()
     {
@@ -164,6 +213,8 @@ static partial class Machine
             Engine.Verify(
                 SwitchPath,
                 Native.SwitchHash,
+                "BDECB14DFEA4C918B02B41D91C606E5691588CF5D585880AD929A2DA3A8C9276",
+                "63F3D491E934D50D707FA374A2C2BA7808C451E5D8273C49B5D06F8E22A860F0",
                 "EB707A7E831A7985B6A8EC0698FC16D8A200E1440A6FB24AC41A39CCB4411594",
                 "77FAEDB2300F3466CD8B008289D9F06AADFDA398607913BC230F05FB5F37A436"
             );
@@ -241,12 +292,19 @@ static partial class Machine
             throw new ArgumentException("Unknown switch action.");
         if (action is "on" or "resume" && Engine.OtherTunnelActive())
             throw new Exception("Disconnect the other VPN before connecting with Happy.");
-        if (action != "off" && Engine.Revision(PolicyStore.Load()) != revision)
+        var policy = action == "off" ? null : PolicyStore.Load();
+        if (policy != null && Engine.Revision(policy) != revision)
             throw new Exception("Saved settings changed in another window. Reopen Happy first.");
+        if (action == "resume" && MissingScopedRouter(policy!))
+            throw new Exception(ScopedUpdateMessage);
         // Existing sessions keep running. On the next connection provision the
         // new observer and its account ACL together, even with switch access.
         bool delegated =
-            enabled && await Task.Run(() => ControlsEnabled() && (action != "on" || HasObserver()));
+            enabled
+            && await Task.Run(() =>
+                ControlsEnabled()
+                && (action != "on" || HasObserver() && !MissingScopedRouter(policy!))
+            );
         // Only a previously approved revision may be started without elevation.
         if (delegated)
         {
@@ -285,7 +343,14 @@ static partial class Machine
     {
         try
         {
-            Engine.Verify(Guard, Native.Hash, FirstObserver);
+            Engine.Verify(
+                Guard,
+                Native.Hash,
+                FirstAccountObserver,
+                Observer110,
+                LocalObserver110,
+                FirstObserver
+            );
             return true;
         }
         catch
@@ -474,8 +539,11 @@ static partial class Machine
     internal static bool CanUpdate(Policy p)
     {
         var revision = p.Id;
-        return p.Profiles.ContainsKey(p.DefaultRoute)
-            && p.Lookup(Path.Combine(Engine.Here, "Happy.exe"), ProbeHost) == p.DefaultRoute
+        using var account = WindowsIdentity.GetCurrent();
+        var userSid = account.User?.Value;
+        var fallback = p.DefaultFor(userSid);
+        return p.Profiles.ContainsKey(fallback)
+            && p.Lookup(Path.Combine(Engine.Here, "Happy.exe"), ProbeHost, userSid) == fallback
             && Preflight(
                 () => Ready(revision) && !Engine.OtherTunnelActive(),
                 () => Healthy(revision, false),
@@ -561,13 +629,22 @@ static partial class Machine
         return RecoveryUnverified;
     }
 
-    static bool StoredRevisionMatches(string previous)
+    static void VerifyRouter(bool scoped)
+    {
+        var path = Path.Combine(Private, Engine.CoreName);
+        if (scoped)
+            Engine.Verify(path, Engine.Hash);
+        else
+            Engine.Verify(path, Engine.Hash, Engine.LegacyHash);
+    }
+
+    static bool StoredRevisionMatches(string previous, bool scoped = false)
     {
         foreach (var path in new[] { Root, Private, Config })
             if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
                 return false;
         VerifyInstalledGuard();
-        Engine.Verify(Path.Combine(Private, Engine.CoreName), Engine.Hash);
+        VerifyRouter(scoped);
         Engine.Verify(Path.Combine(Private, Xray.FileName), Xray.Hash);
         byte[] old = ProtectedData.Unprotect(
             File.ReadAllBytes(Config),
@@ -657,7 +734,7 @@ static partial class Machine
             before.Mode is not ("ON" or "TRIAL")
             || before.State is not ("READY" or "DIRECT")
             || !RuleUpdate.Hex(before.Rev, 16)
-            || !StoredRevisionMatches(before.Rev)
+            || !StoredRevisionMatches(before.Rev, RequiresScopedRouter(p))
         )
             return Unchanged;
         var target = Engine.Revision(p);
@@ -691,7 +768,7 @@ static partial class Machine
                 return 0;
             if (!Ready(previous) || File.Exists(Path.Combine(Private, "pause")))
                 return Unchanged;
-            if (!StoredRevisionMatches(previous))
+            if (!StoredRevisionMatches(previous, RequiresScopedRouter(p)))
                 return Unchanged;
             var encrypted = CompileConfig(p, out var gateway);
             if (!CanUpdate(p) || PolicyStore.Load().Id != previous || !Ready(previous))
@@ -709,6 +786,51 @@ static partial class Machine
         }
     }
 
+    const string EarlyUpdatesOn = "early-updates-on";
+    const string EarlyUpdatesOff = "early-updates-off";
+    const string SettingsKey = @"SOFTWARE\Happy";
+    const string EarlyUpdatesValue = "EarlyUpdates";
+
+    static RegistryKey OpenMachineKey() =>
+        RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+
+    internal static bool EarlyUpdatesEnabled() => EarlyUpdatesEnabled(null);
+
+    internal static bool EarlyUpdatesEnabled(RegistryKey? root)
+    {
+        try
+        {
+            using var machine = root == null ? OpenMachineKey() : null;
+            using var settings = (root ?? machine!).OpenSubKey(SettingsKey);
+            // Registry DWORDs are Int32. Never coerce a string or QWORD to an opt-in.
+            return settings?.GetValue(
+                EarlyUpdatesValue,
+                null,
+                RegistryValueOptions.DoNotExpandEnvironmentNames
+            )
+                is 1;
+        }
+        catch (Exception ex)
+            when (ex
+                    is IOException
+                        or UnauthorizedAccessException
+                        or System.Security.SecurityException
+                        or ObjectDisposedException
+            )
+        {
+            return false;
+        }
+    }
+
+    internal static Task SetEarlyUpdates(bool enabled) =>
+        Request(enabled ? EarlyUpdatesOn : EarlyUpdatesOff);
+
+    internal static void SetEarlyUpdates(RegistryKey root, bool enabled)
+    {
+        using var settings = root.CreateSubKey(SettingsKey);
+        settings.SetValue(EarlyUpdatesValue, enabled ? 1 : 0, RegistryValueKind.DWord);
+    }
+
     public static int Admin(string action, string? requester = null)
     {
         if (
@@ -717,6 +839,13 @@ static partial class Machine
             )
         )
             return 5;
+        // This approval is independent of the router and its configuration lock.
+        if (action is EarlyUpdatesOn or EarlyUpdatesOff)
+        {
+            using var machine = OpenMachineKey();
+            SetEarlyUpdates(machine, action == EarlyUpdatesOn);
+            return 0;
+        }
         if (
             action
             is not (
@@ -782,11 +911,13 @@ static partial class Machine
             if (File.GetAttributes(Private).HasFlag(FileAttributes.ReparsePoint))
                 return 87;
             VerifyInstalledGuard();
-            Engine.Verify(Path.Combine(Private, Engine.CoreName), Engine.Hash);
+            VerifyRouter(false);
             Engine.Verify(Path.Combine(Private, Xray.FileName), Xray.Hash);
             if (action == "rule-controls")
             {
                 var saved = PolicyStore.Load();
+                if (RequiresScopedRouter(saved))
+                    VerifyRouter(true);
                 var old = ProtectedData.Unprotect(
                     File.ReadAllBytes(Config),
                     null,
@@ -851,7 +982,10 @@ static partial class Machine
             var r = RunGuard("install");
             if (r != 0)
                 return r;
-            File.WriteAllText(Path.Combine(Root, "ready.txt"), "RouteLock 0.1");
+            if (RulesEnabled)
+                foreach (var pair in RuleHashes.Files)
+                    Copy(pair.Key, Private, pair.Value);
+            File.WriteAllText(ReadyFile, Engine.Hash);
             if (action == "install")
                 return 0;
         }
@@ -863,12 +997,14 @@ static partial class Machine
                 return 170;
             var p = PolicyStore.Load();
             p.Validate();
-            if (action is "trial" or "on" && p.DefaultRoute == "Block")
+            if (action is "trial" or "on" && !p.CanStartRouting)
                 return 87;
             if (action == "apply")
                 return Ready(p.Id) && p.Profiles.ContainsKey(p.DefaultRoute)
                     ? UpdateDns(p)
                     : ApplyRoutes(p);
+            if (action == "resume")
+                VerifyRouter(RequiresScopedRouter(p));
             var enc = CompileConfig(p, out var gateway);
             var tmp = Path.Combine(Private, Guid.NewGuid().ToString("N") + ".tmp");
             File.WriteAllBytes(tmp, enc);
@@ -900,6 +1036,11 @@ static partial class Machine
 
     public static async Task Request(string action)
     {
+        if (
+            action is "apply" or "resume" or "dns-update" or "rule-controls"
+            && MissingScopedRouter(PolicyStore.Load())
+        )
+            throw new Exception(ScopedUpdateMessage);
         try
         {
             var start = new ProcessStartInfo(Environment.ProcessPath!)
@@ -916,6 +1057,8 @@ static partial class Machine
             }
             using var proc = Process.Start(start)!;
             await proc.WaitForExitAsync();
+            if (action is EarlyUpdatesOn or EarlyUpdatesOff && proc.ExitCode != 0)
+                throw new IOException($"Could not save update settings (0x{proc.ExitCode:X8}).");
             if (action == "router-update" && proc.ExitCode != 0)
                 throw new Exception(
                     proc.ExitCode switch
@@ -958,6 +1101,8 @@ static partial class Machine
         }
         catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
         {
+            if (action is EarlyUpdatesOn or EarlyUpdatesOff)
+                throw new OperationCanceledException("Administrator prompt cancelled.", e);
             throw new Exception("Administrator prompt cancelled.");
         }
     }

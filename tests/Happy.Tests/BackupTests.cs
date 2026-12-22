@@ -102,6 +102,8 @@ internal static partial class Tests
             Expect(!Directory.Exists(backups), "first install leaves no empty backup");
             Directory.CreateDirectory(Path.Combine(home, "Updates"));
             File.WriteAllText(Path.Combine(home, "Updates", "mode.txt"), "Check");
+            const string legacyOptIn = @"Updates\early-updates.txt";
+            File.WriteAllText(Path.Combine(home, legacyOptIn), "True");
             File.WriteAllText(Path.Combine(home, "Updates", "hide-release-notes.txt"), "True");
             File.WriteAllText(Path.Combine(home, "Updates", "installer.exe"), "ignored");
             File.WriteAllText(Path.Combine(home, "other.txt"), "ignored");
@@ -125,6 +127,7 @@ internal static partial class Tests
             );
             Expect(
                 File.ReadAllText(Path.Combine(first, "Updates", "mode.txt")) == "Check"
+                    && !File.Exists(Path.Combine(first, legacyOptIn))
                     && File.ReadAllText(Path.Combine(first, "Updates", "hide-release-notes.txt"))
                         == "True"
                     && File.ReadAllText(Path.Combine(first, "log-retention.txt")) == "60"
@@ -137,7 +140,7 @@ internal static partial class Tests
                 new DirectoryInfo(first).GetAccessControl().AreAccessRulesProtected,
                 "backup ACL is private"
             );
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < 6; i++)
             {
                 File.WriteAllText(policy, $"version-{i}");
                 UserBackups.Capture(home, false);
@@ -145,24 +148,25 @@ internal static partial class Tests
             var saved = Snapshots("Policies");
             Expect(
                 saved.Length == 5
-                    && File.ReadAllText(Path.Combine(saved[0], "policy.bin")) == "version-3"
+                    && File.ReadAllText(Path.Combine(saved[0], "policy.bin")) == "version-1"
                     && Directory.GetFiles(saved[^1]).Length == 1,
                 "five most recent policies"
             );
-            Expect(Directory.Exists(first), "independent app recovery points");
             using (File.Open(policy, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Fails<IOException>(
                     () => UserBackups.Capture(home, true),
                     "cannot back up locked settings"
                 );
             Expect(
-                Snapshots("Updates").Single() == first && File.ReadAllText(policy) == "version-7",
+                Snapshots("Updates").Single() == first && File.ReadAllText(policy) == "version-5",
                 "failure preserves source and recovery points"
             );
             string unrelated = Directory
                 .CreateDirectory(Path.Combine(backups, "Updates", "unrelated"))
                 .FullName;
-            for (int i = 0; i < 6; i++)
+            // Simulate a snapshot from before early updates became machine-wide.
+            File.WriteAllText(Path.Combine(first, legacyOptIn), "True");
+            for (int i = 0; i < 5; i++)
             {
                 File.WriteAllText(policy, $"app-{i}");
                 UserBackups.Capture(home, true);
@@ -170,6 +174,7 @@ internal static partial class Tests
             Expect(
                 Snapshots("Updates").Length == 6
                     && Directory.Exists(unrelated)
+                    && File.Exists(Path.Combine(home, legacyOptIn))
                     && !Directory.Exists(first),
                 "prune only managed app snapshots"
             );

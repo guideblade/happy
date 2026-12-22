@@ -12,7 +12,7 @@ Happy has a desktop editor, a Windows controller, a service, and a restricted ru
 | `RuleHost` | Validates and applies rule updates within the approved profile set |
 | `Native` | Guard and Switch executables for service lifecycle, Windows filtering and approved commands |
 | `Happy.Tests` | Synthetic policy checks, transport tests and loopback router scenarios |
-| `installer` | Per-user Windows setup, shortcuts, runtime provisioning and desktop removal |
+| `installer` | Machine-wide setup, shared shortcuts, per-profile migration, runtime provisioning and desktop removal |
 
 ## From rule to connection
 
@@ -23,6 +23,10 @@ Happy has a desktop editor, a Windows controller, a service, and a restricted ru
 5. The desktop reads service status and compares the active revision with the saved one. Group labels and pending list updates do not change routing. After a provider refresh, the latest catalog drives the picker. A single saved baseline preserves the original revision and the router’s approved ping destinations until the user changes servers. The rule worker keeps enforcing its existing approval boundary.
 
 ## Route observations
+
+The Windows router reads the primary token SID and image path from one process handle. It uses the upstream user condition alongside the destination or executable condition. The four priority tiers are account destinations, Global destinations, account apps and Global apps. Missing identity falls back to Global rules. A path’s installation group never grants account access. Scoped updates require the account-aware router.
+
+Guard pairs separate owner and path records by flow and appends an optional validated account SID to a decision. The reader accepts legacy records. It uses a verified socket owner first and only fills a missing account from the router for a matching path. Saved rows retain their original SIDs.
 
 When an older router lacks the observation stream, Logs offers a separate Windows-approved update. It runs under the configuration mutex, validates both active and paused plans, and preserves the installed revision, gateways and rule scope. It verifies the service registration and the persistent IPv4, IPv6 and forwarding blocks before a service stop. The upgrade never calls the Off or rescue path. A temporary trial has only dynamic filters and is excluded.
 

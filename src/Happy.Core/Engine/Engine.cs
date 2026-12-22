@@ -56,7 +56,9 @@ static partial class Engine
             },
         };
 
-    public const string Hash = "3B05BED4DCBFCAF2CEA3DE786486D8BCC0354582B104A31DB67C3A7C27FF9B2C";
+    public const string LegacyHash =
+        "3B05BED4DCBFCAF2CEA3DE786486D8BCC0354582B104A31DB67C3A7C27FF9B2C";
+    public const string Hash = "E3C8ADDF51306EE3BEDDF8308325A86CCB6E50D199BD01DD5428DB43809EC97B";
 
     public static void Verify(string path, string hash, params string[] compatible)
     {
@@ -268,7 +270,8 @@ static partial class Engine
             only == null ? p.Ordered : [],
             only ?? p.DefaultRoute,
             wg,
-            blocked
+            blocked,
+            only == null ? p.UserDefaults : null
         );
         var route = new JsonObject
         {

@@ -245,7 +245,28 @@ internal static class AppCatalog
         return m.Success ? m.Groups[1].Value : null;
     }
 
-    static string? Shortcut(string link)
+    // Don't resolve foreign shortcut variables against the editor's profile.
+    internal static string? ProfileTarget(string? path, string? profile)
+    {
+        if (profile == null || path == null || !path.Contains('%'))
+            return path;
+        var value = path.Replace("%USERPROFILE%", profile, StringComparison.OrdinalIgnoreCase)
+            .Replace(
+                "%LOCALAPPDATA%",
+                Path.Combine(profile, @"AppData\Local"),
+                StringComparison.OrdinalIgnoreCase
+            )
+            .Replace(
+                "%APPDATA%",
+                Path.Combine(profile, @"AppData\Roaming"),
+                StringComparison.OrdinalIgnoreCase
+            );
+        return value.Contains('%') ? null : value;
+    }
+
+    internal static string? Shortcut(string link) => ReadShortcut(link, null);
+
+    static string? ReadShortcut(string link, string? profile)
     {
         object com = Activator.CreateInstance(
             Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046"))!
@@ -257,7 +278,7 @@ internal static class AppCatalog
             var text = new StringBuilder(32768);
             if (shell.GetPath(text, text.Capacity, IntPtr.Zero, 4) != 0)
                 return null; // SLGP_RAWPATH
-            string? target = Existing(text.ToString());
+            string? target = Existing(ProfileTarget(text.ToString(), profile));
             if (target == null)
                 return null;
             var file = Path.GetFileName(target);
@@ -344,15 +365,13 @@ internal static class AppCatalog
             Add(path, "In rules");
         try
         {
-            using var current = Process.GetCurrentProcess();
-            int session = current.SessionId;
             var text = new StringBuilder(32768);
             foreach (var process in Process.GetProcesses())
             {
                 using (process)
                     try
                     {
-                        if (cancel.IsCancellationRequested || process.SessionId != session)
+                        if (cancel.IsCancellationRequested)
                             continue;
                         using var handle = OpenProcess(0x1000, false, process.Id); // QUERY_LIMITED_INFORMATION
                         int len = text.Capacity;
@@ -366,6 +385,12 @@ internal static class AppCatalog
             }
         }
         catch { }
+        var folders = new List<(string Root, bool Menu, string? Profile)>();
+        var hives = new List<(RegistryHive Hive, string Prefix, string? Profile)>
+        {
+            (RegistryHive.CurrentUser, "", null),
+            (RegistryHive.LocalMachine, "", null),
+        };
         foreach (
             var folder in new[]
             {
@@ -388,6 +413,38 @@ internal static class AppCatalog
                     folder
                     is Environment.SpecialFolder.Programs
                         or Environment.SpecialFolder.CommonPrograms;
+                folders.Add((root, menu, null));
+            }
+            catch { }
+        }
+        var current = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        foreach (var (root, user) in AppScope.Profiles)
+        {
+            if (CI.Equals(current, root))
+                continue;
+            folders.Add(
+                (
+                    Path.Combine(root, @"AppData\Roaming\Microsoft\Windows\Start Menu\Programs"),
+                    true,
+                    root
+                )
+            );
+            folders.Add((Path.Combine(root, "Desktop"), false, root));
+            hives.Add((RegistryHive.Users, user.Id + "\\", root));
+        }
+        foreach (var (root, menu, profile) in folders)
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                if (
+                    !Local(root)
+                    || (
+                        File.GetAttributes(root)
+                        & (FileAttributes.ReparsePoint | FileAttributes.Offline)
+                    ) != 0
+                )
+                    continue;
                 foreach (
                     string item in Directory.EnumerateFiles(
                         root,
@@ -401,7 +458,7 @@ internal static class AppCatalog
                     {
                         string name = Path.GetFileNameWithoutExtension(item);
                         if (CI.Equals(Path.GetExtension(item), ".lnk"))
-                            Add(Shortcut(item), menu ? "Start menu" : "Desktop", name);
+                            Add(ReadShortcut(item, profile), menu ? "Start menu" : "Desktop", name);
                         else if (CI.Equals(Path.GetExtension(item), ".exe"))
                             Add(item, menu ? "Start menu" : "Desktop");
                     }
@@ -414,14 +471,14 @@ internal static class AppCatalog
             }
             catch { }
         }
-        foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
+        foreach (var (hive, prefix, profile) in hives)
         foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
         {
             try
             {
                 using var key = RegistryKey.OpenBaseKey(hive, view);
                 using var paths = key.OpenSubKey(
-                    @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+                    prefix + @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
                 );
                 if (paths == null)
                     continue;
@@ -431,7 +488,13 @@ internal static class AppCatalog
                     try
                     {
                         using var item = paths.OpenSubKey(app);
-                        Add(item?.GetValue("") as string, "Installed");
+                        var target =
+                            item?.GetValue(
+                                "",
+                                null,
+                                RegistryValueOptions.DoNotExpandEnvironmentNames
+                            ) as string;
+                        Add(ProfileTarget(target, profile), "Installed");
                     }
                     catch { }
                 }

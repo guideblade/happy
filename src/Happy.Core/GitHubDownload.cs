@@ -2,6 +2,46 @@ using System.Net.Http;
 
 namespace Happy.Core;
 
+internal sealed class GitHubRateLimitException(HttpStatusCode status, DateTimeOffset retryAt)
+    : HttpRequestException("GitHub API request limit reached.", null, status)
+{
+    internal DateTimeOffset RetryAt { get; } = retryAt;
+
+    internal static GitHubRateLimitException? FromResponse(
+        HttpResponseMessage response,
+        DateTimeOffset now
+    )
+    {
+        if (response.StatusCode is not (HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests))
+            return null;
+        var headers = response.Headers;
+        string? Header(string name) =>
+            headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
+        bool exhausted = Header("X-RateLimit-Remaining") == "0";
+        var retry = headers.RetryAfter;
+        if (!exhausted && retry == null && response.StatusCode == HttpStatusCode.Forbidden)
+            return null;
+
+        DateTimeOffset? until = retry?.Date;
+        if (retry?.Delta is { } delay && delay > TimeSpan.Zero && delay <= TimeSpan.FromDays(1))
+            until = now + delay;
+        if (
+            exhausted
+            && long.TryParse(Header("X-RateLimit-Reset"), out long epoch)
+            && epoch > now.ToUnixTimeSeconds()
+            && epoch <= now.AddDays(1).ToUnixTimeSeconds()
+        )
+        {
+            var reset = DateTimeOffset.FromUnixTimeSeconds(epoch);
+            if (until == null || reset > until)
+                until = reset;
+        }
+        if (until == null || until <= now || until > now.AddDays(1))
+            until = now.AddMinutes(exhausted ? 60 : 1);
+        return new(response.StatusCode, until.Value);
+    }
+}
+
 // Shared by the public list downloader and the fixed GitHub release manager.
 internal static class GitHubDownload
 {
@@ -36,6 +76,7 @@ internal static class GitHubDownload
         Timeout = TimeSpan.FromSeconds(28),
     };
 
+    // Read one Location header only. The caller validates its exact owner, repo and tag.
     internal static async Task<Uri> Redirect(Uri target, CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, target);
@@ -43,9 +84,19 @@ internal static class GitHubDownload
         using var response = await client
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
             .ConfigureAwait(false);
-        if ((int)response.StatusCode != 302 || response.Headers.Location is not Uri location)
-            throw new InvalidDataException();
-        return new Uri(target, location);
+        if (
+            response.StatusCode
+                is not (
+                    HttpStatusCode.Found
+                    or HttpStatusCode.MovedPermanently
+                    or HttpStatusCode.SeeOther
+                    or HttpStatusCode.TemporaryRedirect
+                    or HttpStatusCode.PermanentRedirect
+                )
+            || response.Headers.Location is not { IsAbsoluteUri: true } location
+        )
+            throw new InvalidDataException("Missing GitHub release redirect.");
+        return location;
     }
 
     static async Task<byte[]> Read(Uri target, CancellationToken token, bool redirects)
@@ -98,6 +149,12 @@ internal static class GitHubDownload
                     throw new Exception("Unexpected download redirect. Nothing was saved.");
                 continue;
             }
+            if (
+                target.IdnHost == "api.github.com"
+                && GitHubRateLimitException.FromResponse(response, DateTimeOffset.UtcNow)
+                    is { } limitError
+            )
+                throw limitError;
             response.EnsureSuccessStatusCode();
             long? length = response.Content.Headers.ContentLength;
             if (length > limit)

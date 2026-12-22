@@ -7,6 +7,7 @@ namespace Happy.Desktop;
 
 internal static class Motion
 {
+    internal const double RevealOpacity = .58;
     internal static readonly Duration Duration = new(TimeSpan.FromMilliseconds(110));
     internal static readonly CubicEase Ease = new() { EasingMode = EasingMode.EaseOut };
 
@@ -50,7 +51,7 @@ internal static class Motion
         Play(
             element,
             UIElement.OpacityProperty,
-            Enabled && element.IsLoaded ? Transition(.58, 1) : null
+            Enabled && element.IsLoaded ? Transition(RevealOpacity, 1) : null
         );
     }
 

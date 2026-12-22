@@ -36,6 +36,13 @@
           <ComboBoxItem x:Name="RelatedFilter" Content="{local:Ui 'Related'}" />
           <ComboBoxItem Content="{local:Ui 'Selected'}" />
         </local:ChoiceBox>
+        <local:ChoiceBox x:Name="InstallationScope" DockPanel.Dock="Right" Width="165" Height="39" Margin="8,0,0,0" AutomationProperties.Name="{local:Ui 'Installation scope'}" ToolTip="{local:Ui 'Installation scope'}" TextSearch.TextPath="Label" SelectedValuePath="Scope" SelectionChanged="FilterChanged">
+          <local:ChoiceBox.ItemTemplate>
+            <DataTemplate>
+              <TextBlock Text="{Binding Label}" Margin="{Binding Inset}" TextTrimming="CharacterEllipsis" FontFamily="{Binding Font}" />
+            </DataTemplate>
+          </local:ChoiceBox.ItemTemplate>
+        </local:ChoiceBox>
         <Grid>
           <TextBox x:Name="Search" Height="39" Padding="37,8,37,8" TextChanged="SearchChanged" PreviewKeyDown="SearchKey" AutomationProperties.Name="{local:Ui 'Find an application'}" />
           <Path Data="M17 17L22 22M11 3A8 8 0 1 1 11 19A8 8 0 1 1 11 3" Stroke="#B3B4C8" StrokeThickness="1.6" StrokeEndLineCap="Round" Stretch="Uniform" Width="15" Height="15" Margin="13,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />

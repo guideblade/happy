@@ -16,6 +16,7 @@ public partial class Shell
     readonly HashSet<string> openGroups = [],
         searchClosed = [];
     readonly Dictionary<string, ToggleButton> groupSwitches = [];
+    readonly HashSet<string> collapsedRuleScopes = [];
 
     // Keep short groups inline. Longer ones only build rows near the viewport.
     const int InlineRuleLimit = 8;
@@ -73,7 +74,20 @@ public partial class Shell
     }
 
     static string IndexText(Policy policy, Rule r) =>
-        string.Join(' ', r.Type, Tr(r.Type), Readable(r), r.Match, RouteLabel(policy, r.Via));
+        string.Join(
+            ' ',
+            r.Type,
+            Tr(r.Type),
+            Readable(r),
+            r.Match,
+            RouteLabel(policy, r.Via),
+            ScopeLabel(RuleDisplayScope(r))
+        );
+
+    static AppScope RuleDisplayScope(Rule rule) =>
+        rule.UserSid != null ? RuleScopeFor(rule.UserSid)
+        : rule.Type == "App" && AppScope.For(rule.Match) == AppScope.Unknown ? AppScope.Unknown
+        : AppScope.Global;
 
     Border RouteBadge(string via, string? caption = null)
     {
@@ -154,6 +168,8 @@ public partial class Shell
     }
 
     void AddGroupRows(
+        StackPanel container,
+        AppScope scope,
         string key,
         string name,
         string note,
@@ -166,6 +182,7 @@ public partial class Shell
         bool customName = true
     )
     {
+        int depth = BorderMetrics.ScopeDepth(scope) + 1;
         bool large = members is { Length: > InlineRuleLimit };
         bool filtering = !string.IsNullOrWhiteSpace(Search.Text);
         bool open = filtering ? !searchClosed.Contains(key) : openGroups.Contains(key);
@@ -176,7 +193,7 @@ public partial class Shell
             // Only disclosure responds on press. The adjacent switch saves a
             // policy change and retains normal release-to-confirm behavior.
             ClickMode = ClickMode.Press,
-            Padding = new Thickness(BorderMetrics.RuleInset, 11, 0, 11),
+            Padding = new Thickness(BorderMetrics.InlineInset(depth), 11, 0, 11),
             Style = Theme("BareButton"),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
@@ -194,22 +211,14 @@ public partial class Shell
             DockPanel.SetDock(badge, Dock.Right);
             heading.Children.Add(badge);
         }
-        var arrow = Glyph(ClosedSymbol, 10, Paint("Muted"));
+        var arrow = Glyph(ClosedSymbol, BorderMetrics.DisclosureSize, Paint("Muted"));
         arrow.RenderTransformOrigin = new Point(.5, .5);
         arrow.RenderTransform = rotation;
-        var icon = new SmoothBorder
-        {
-            Width = 30,
-            Height = 30,
-            Background = subscription ? Paint("SelectedFill") : Color("#2B2B31"),
-            CornerRadius = BorderMetrics.ControlCorner,
-            Margin = new Thickness(0, 0, 12, 0),
-            Child = Glyph(
-                subscription ? Globe : FolderSymbol,
-                17,
-                subscription ? Paint("AccentIcon") : Color("#B9BAC5")
-            ),
-        };
+        var icon = Glyph(
+            subscription ? Globe : FolderSymbol,
+            17,
+            subscription ? Paint("AccentIcon") : Color("#B9BAC5")
+        );
         var caption = Info(name, note);
         caption.Margin = new Thickness(0);
         var title = (TextBlock)caption.Children[0];
@@ -229,22 +238,24 @@ public partial class Shell
             t.TextTrimming = TextTrimming.CharacterEllipsis;
             TooltipWhenTrimmed(t);
         }
-        heading.Children.Add(arrow);
-        heading.Children.Add(icon);
-        heading.Children.Add(caption);
+        AddRuleName(
+            heading,
+            icon,
+            caption,
+            arrow,
+            subscription ? Paint("SelectedFill") : Color("#2B2B31")
+        );
         toggle.Content = heading;
         var row = new Grid();
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(BorderMetrics.RuleActionsColumn());
         row.Children.Add(Row(toggle, enabled));
         Grid.SetColumn(actions, 1);
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
-        actions.Margin = new Thickness(0, 0, BorderMetrics.EndIcon(BorderMetrics.RuleInset), 0);
         row.Children.Add(actions);
         var panel = new Border
         {
             BorderBrush = Paint("Line"),
-            BorderThickness = RulesList.Children.Count == 0 ? new Thickness() : BorderMetrics.Top,
+            BorderThickness = BorderMetrics.Top,
             Padding = new Thickness(0, 0, 0, 1),
             Child = row,
         };
@@ -253,9 +264,17 @@ public partial class Shell
         {
             if (body.Children.Count != 0)
                 return;
-            FrameworkElement Create(Rule rule) => RuleRow(rule, Readable(rule));
+            FrameworkElement Create(Rule rule) => RuleRow(rule, Readable(rule), depth + 1);
             if (members == null)
+            {
+                body.Margin = new Thickness(
+                    BorderMetrics.InlineInset(depth + 1),
+                    0,
+                    BorderMetrics.TableInset,
+                    0
+                );
                 populate?.Invoke(body);
+            }
             else if (large)
                 body.Children.Add(
                     new RuleRows(RulesScroll, members.Length, i => Create(members[i]))
@@ -271,12 +290,12 @@ public partial class Shell
                 Populate();
             AutomationProperties.SetName(toggle, (open ? Tr("Collapse ") : Tr("Expand ")) + name);
             panel.Background = open ? Paint("SelectedRow") : Brushes.Transparent;
-            arrow.Margin = open ? new Thickness(0, 0, 12, 0) : BorderMetrics.LeadingNarrowIcon(12);
+            arrow.Margin = BorderMetrics.DisclosureMargin(open);
             Motion.Disclose(body, open, rotation);
         }
 
-        RulesList.Children.Add(panel);
-        RulesList.Children.Add(body);
+        container.Children.Add(panel);
+        container.Children.Add(body);
         ShowGroup();
         toggle.Click += (_, _) =>
         {
@@ -301,6 +320,12 @@ public partial class Shell
             rulesDirty = true;
     }
 
+    void PreviewDomainTooltip(object sender, ToolTipEventArgs e)
+    {
+        var domain = (TextBlock)sender;
+        e.Handled = !IsTrimmed(domain, domain.Text);
+    }
+
     void BuildRuleTable()
     {
         rulesDirty = false;
@@ -320,6 +345,18 @@ public partial class Shell
         bool Has(string s) => s.Contains(query, StringComparison.OrdinalIgnoreCase);
         int shown = 0,
             total = policy.Rules.Count;
+        var sections = new Dictionary<AppScope, (StackPanel Body, int Count)>();
+        var defaultScopes = AppScope
+            .Options.Where(scope => scope != AppScope.All && scope != AppScope.Unknown)
+            .Concat(policy.UserDefaults.Keys.Select(RuleScopeFor))
+            .ToHashSet();
+        StackPanel SectionFor(AppScope scope, int matches)
+        {
+            if (!sections.TryGetValue(scope, out var section))
+                section = (new StackPanel(), 0);
+            sections[scope] = (section.Body, section.Count + matches);
+            return section.Body;
+        }
         foreach (var list in policy.Lists.Where(l => !l.IsBlocking))
         {
             var entries = ruleIndex.Subscriptions[list.Id];
@@ -331,13 +368,13 @@ public partial class Shell
             if (!all && found.Count == 0)
                 continue;
             shown += found.Count;
-            var act = Line();
+            Button? secondary = null;
             if (Pending(list) != null)
             {
                 var review = NavigationButton(Tr("Review"), () => ReviewUpdate(list), true);
                 review.Margin = new Thickness(0);
                 AutomationProperties.SetName(review, Tr("Review updates for ") + list.Name);
-                act.Children.Add(review);
+                secondary = review;
             }
             else if (list.Source != "")
             {
@@ -345,15 +382,16 @@ public partial class Shell
                     _ = CheckList(list, true)
                 );
                 refresh.IsEnabled = !checking.Contains(list.Id);
-                act.Children.Add(refresh);
+                secondary = refresh;
             }
-            act.Children.Add(
+            var act = RuleRowActions(
                 IconButton(
                     Tr("Manage ") + list.Name,
                     Edit,
                     () => ManageList(list),
                     navigation: true
-                )
+                ),
+                secondary
             );
             string status =
                 list.Enabled ? RuleCountText(found.Count)
@@ -363,6 +401,8 @@ public partial class Shell
                 copy.Lists.Single(item => item.Id == list.Id).Enabled = value
             );
             AddGroupRows(
+                SectionFor(AppScope.Global, found.Count),
+                AppScope.Global,
                 list.Id,
                 list.Name,
                 Tr("Subscription   ·   ") + status + "   ·   " + ListStatus(list),
@@ -372,12 +412,6 @@ public partial class Shell
                 act,
                 body =>
                 {
-                    body.Margin = new Thickness(
-                        BorderMetrics.DetailInset,
-                        0,
-                        BorderMetrics.DetailInset,
-                        0
-                    );
                     var viewAll = NavigationButton(
                         string.Format(
                             Tr("View all {0}"),
@@ -398,6 +432,7 @@ public partial class Shell
                         return;
                     var rows = new ListBox
                     {
+                        Style = Theme("DomainPreview"),
                         FontFamily = AppFonts.Technical,
                         ItemsSource = found
                             .Select(r =>
@@ -407,9 +442,6 @@ public partial class Shell
                                 )
                             )
                             .ToArray(),
-                        MaxHeight = 215,
-                        Margin = new Thickness(0, 0, 0, 12),
-                        Background = Color("#131315"),
                     };
                     AutomationProperties.SetName(
                         rows,
@@ -421,65 +453,99 @@ public partial class Shell
             );
         }
         var rules = ruleIndex.Groups;
-        void Personal(string id, string name, RuleGroup? group)
+        void Personal(
+            string id,
+            string name,
+            RuleGroup? group,
+            bool empty = false,
+            string? emptySid = null
+        )
         {
-            string key = group?.Id ?? "auto-" + id;
-            var members = rules[key].ToArray();
-            bool all = Has(name);
-            var found = all ? members : members.Where(r => Has(ruleIndex.Text(r))).ToArray();
-            if (!all && found.Length == 0)
+            string baseKey = group?.Id ?? "auto-" + id;
+            var buckets = rules[baseKey].GroupBy(RuleDisplayScope).ToArray();
+            if (buckets.Length == 0 || empty)
+                AddPersonal(RuleScopeFor(emptySid), [], false);
+            if (empty)
                 return;
-            shown += found.Length;
-            string? via =
-                group == null ? id
-                : members.Length == 0 ? null
-                : members.All(r => r.Via == members[0].Via) ? members[0].Via
-                : "";
-            var actions = Line();
-            ToggleButton enabled;
-            if (group != null)
-            {
-                enabled = GroupSwitch(key, name, group.Enabled, (copy, value) =>
-                    copy.Groups.Single(item => item.Id == group.Id).Enabled = value
+            foreach (var bucket in buckets)
+                AddPersonal(
+                    bucket.Key,
+                    bucket.ToArray(),
+                    bucket.Key == AppScope.Unknown && buckets.Any(b => b.Key == AppScope.Global)
                 );
-                actions.Children.Add(
-                    IconButton(
-                        Tr("Edit group ") + name,
-                        Edit,
-                        () => GroupForm(group),
-                        navigation: true
-                    )
-                );
-                actions.Children.Add(IconButton(Tr("Ungroup ") + name, Trash, () =>
-                    {
-                        if (AskAbout(Tr("Remove the group “"), name, Tr("”?"), Tr("Ungroup")))
-                            Change(q => q.Groups.RemoveAll(g => g.Id == group.Id));
-                    }));
-            }
-            else
+
+            void AddPersonal(AppScope scope, Rule[] members, bool separateUnknown)
             {
-                enabled = GroupSwitch(
+                if (scope != AppScope.Unknown)
+                    defaultScopes.Add(scope);
+                var sid = scope == AppScope.Global || scope == AppScope.Unknown ? null : scope.Id;
+                string key =
+                    sid != null ? sid + "/" + baseKey
+                    : separateUnknown ? "unknown/" + baseKey
+                    : baseKey;
+                bool all = Has(name);
+                var found = all ? members : members.Where(r => Has(ruleIndex.Text(r))).ToArray();
+                if (!all && found.Length == 0)
+                    return;
+                shown += found.Length;
+                string? via =
+                    group == null ? id
+                    : members.Length == 0 ? null
+                    : members.All(r => r.Via == members[0].Via) ? members[0].Via
+                    : "";
+                StackPanel actions;
+                ToggleButton enabled;
+                if (group != null)
+                {
+                    enabled = GroupSwitch(key, name, group.Enabled, (copy, value) =>
+                        copy.Groups.Single(item => item.Id == group.Id).Enabled = value
+                    );
+                    actions = RuleRowActions(
+                        IconButton(
+                            Tr("Edit group ") + name,
+                            Edit,
+                            () => GroupForm(group),
+                            navigation: true
+                        ),
+                        IconButton(Tr("Ungroup ") + name, Trash, () =>
+                        {
+                            if (AskAbout(Tr("Remove the group “"), name, Tr("”?"), Tr("Ungroup")))
+                                Change(q => q.Groups.RemoveAll(g => g.Id == group.Id));
+                        })
+                    );
+                }
+                else
+                {
+                    actions = RuleRowActions();
+                    enabled = GroupSwitch(
+                        key,
+                        name,
+                        !policy.DisabledRouteGroups.Contains(Policy.RouteGroup(id, sid)),
+                        (copy, value) => copy.SetRouteGroupEnabled(id, value, sid)
+                    );
+                }
+                string label =
+                    group != null ? (buckets.Length > 1 ? Tr("Shared group") : Tr("Custom group"))
+                    : sid == null
+                    && buckets.Any(b => b.Key == AppScope.Unknown)
+                    && buckets.Any(b => b.Key == AppScope.Global)
+                        ? Tr("Global and Unknown")
+                    : Tr("By route");
+                string note = label + "   ·   " + RuleCountText(found.Length);
+                AddGroupRows(
+                    SectionFor(scope, found.Length),
+                    scope,
                     key,
                     name,
-                    !policy.DisabledRouteGroups.Contains(id),
-                    (copy, value) => copy.SetRouteGroupEnabled(id, value)
+                    note,
+                    via,
+                    false,
+                    enabled,
+                    actions,
+                    members: found,
+                    customName: group != null || policy.Names.ContainsKey(id)
                 );
             }
-            string note =
-                (group == null ? Tr("By route") : Tr("Custom group"))
-                + "   ·   "
-                + RuleCountText(found.Length);
-            AddGroupRows(
-                key,
-                name,
-                note,
-                via,
-                false,
-                enabled,
-                actions,
-                members: found,
-                customName: group != null || policy.Names.ContainsKey(id)
-            );
         }
         foreach (var g in policy.Groups)
             Personal(g.Id, g.Name, g);
@@ -487,17 +553,82 @@ public partial class Shell
         var routes = rules
             .Where(block => block.Key.StartsWith("auto-", StringComparison.Ordinal))
             .Select(block => block.First().Via)
-            .Union(policy.DisabledRouteGroups);
+            .Distinct();
         foreach (var route in routes)
             Personal(route, RouteLabel(policy, route), null);
+        foreach (var disabled in policy.DisabledRouteGroups)
+        {
+            var slash = disabled.IndexOf('/');
+            var route = disabled[(slash + 1)..];
+            var sid = slash < 0 ? null : disabled[..slash];
+            if (!rules["auto-" + route].Any(r => r.UserSid == sid))
+                Personal(route, RouteLabel(policy, route), null, true, sid);
+        }
+        void ShowScope(StackPanel parent, AppScope scope, int extra = 0)
+        {
+            var (body, count) = sections[scope];
+            var closed = collapsedRuleScopes.Contains(scope.Id) && query.Length == 0;
+            body.Visibility = closed ? Visibility.Collapsed : Visibility.Visible;
+            parent.Children.Add(
+                ScopeHeading(
+                    scope,
+                    parent == RulesList && parent.Children.Count == 0,
+                    count + extra,
+                    false,
+                    () =>
+                    {
+                        closed = !closed;
+                        if (closed)
+                            collapsedRuleScopes.Add(scope.Id);
+                        else
+                            collapsedRuleScopes.Remove(scope.Id);
+                        body.Visibility = closed ? Visibility.Collapsed : Visibility.Visible;
+                    },
+                    !closed
+                )
+            );
+            parent.Children.Add(body);
+        }
+        // Count one permanent default for every account and Global. Unknown
+        // shares Global's default, even when it is the only matching subgroup.
+        total += defaultScopes.Count;
+        foreach (var scope in defaultScopes)
+        {
+            var route = policy.DefaultFor(scope == AppScope.Global ? null : scope.Id);
+            if (
+                query == ""
+                || sections.ContainsKey(scope)
+                || (scope == AppScope.Global && sections.ContainsKey(AppScope.Unknown))
+                || Has(Tr("Default"))
+                || Has(ScopeLabel(scope))
+                || Has(DefaultRouteDetail(scope))
+                || Has(RouteLabel(policy, route))
+            )
+            {
+                SectionFor(scope, 1).Children.Insert(0, DefaultRouteRow(scope));
+                shown++;
+            }
+        }
+        if (sections.ContainsKey(AppScope.Unknown))
+            ShowScope(SectionFor(AppScope.Global, 0), AppScope.Unknown);
+        if (sections.ContainsKey(AppScope.Global))
+            ShowScope(
+                RulesList,
+                AppScope.Global,
+                sections.GetValueOrDefault(AppScope.Unknown).Count
+            );
+        foreach (
+            var user in sections
+                .Keys.Where(s => s != AppScope.Global && s != AppScope.Unknown)
+                .OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase)
+        )
+            ShowScope(RulesList, user);
         RuleCount.Text = query.Length == 0 ? total.ToString() : shown + " / " + total;
         if (RulesList.Children.Count == 0)
         {
             var empty = Info(
-                query == "" ? Tr("No exceptions yet") : Tr("No matching rules"),
-                query == ""
-                    ? Tr("Add a rule to override your default route.")
-                    : Tr("Try a different app, domain or group name.")
+                Tr("No matching rules"),
+                Tr("Try a different app, domain or group name.")
             );
             empty.Margin = new Thickness();
             ((TextBlock)empty.Children[0]).FontSize = 14;
@@ -505,9 +636,9 @@ public partial class Shell
                 new Border
                 {
                     Padding = new Thickness(
-                        BorderMetrics.RuleInset,
+                        BorderMetrics.TableInset,
                         12,
-                        BorderMetrics.RuleInset,
+                        BorderMetrics.TableInset,
                         13
                     ),
                     Child = empty,
@@ -563,7 +694,8 @@ public partial class Shell
                 (TextBlock)info.Children[1],
                 (Tr(rule.Type) + "    →    ", AppFonts.Body),
                 (RouteLabel(policy, rule.Via), RouteFont(rule.Via)),
-                (owner == null ? "" : "   ·   " + owner, AppFonts.UserText)
+                (owner == null ? "" : "   ·   " + owner, AppFonts.UserText),
+                ("   ·   " + ScopeLabel(RuleDisplayScope(rule)), AppFonts.UserText)
             );
             ((TextBlock)info.Children[0]).FontSize = 14;
             ((TextBlock)info.Children[0]).FontFamily = AppFonts.Technical;

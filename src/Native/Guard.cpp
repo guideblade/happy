@@ -83,6 +83,35 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
             feed("INFO[0001] [99 0ms] inbound/socks[profile-ping]: inbound connection from 127.0.0.1:1234");
             if (!log.flows.empty())
                 return 1;
+            auto ownerEvent = [&](string_view sid, string_view path, string condition = "") {
+                feed("INFO[0001] [7 0ms] inbound/tun[tun-in]: inbound connection from 10.0.0.1:5000");
+                feed("INFO[0001] [7 0ms] inbound/tun[tun-in]: inbound connection to 10.0.0.2:443");
+                if (!sid.empty())
+                    feed("INFO[0001] [7 1ms] router: found process owner: " + string(sid));
+                feed("INFO[0001] [7 1ms] router: found process path: " + string(path));
+                return feed("DEBUG[0001] [7 1ms] router: match[1]" + condition + " => route(Direct)");
+            };
+            const string prefix = "1000\ttcp\t10.0.0.1:5000\t10.0.0.2:443\t\t";
+            const string image = "C:\\Apps\\Player.exe";
+            for (auto sid : {"S-1-5-21-1-2-3-1001", "S-1-12-1-4294967295-0-3-4"})
+            {
+                const string user = " user=" + string(sid);
+                if (ownerEvent(sid, image) != prefix + image + "\tDirect\t1\t" + sid + "\n" ||
+                    ownerEvent(sid, image, user) != prefix + image + "\tDirect\t1\t" + sid + "\n" ||
+                    ownerEvent(sid, image, user + " domain=example.org") !=
+                        prefix + image + "\tDirect\t0\t" + sid + "\n" ||
+                    ownerEvent(sid, image, " process_path=" + image + user) !=
+                        prefix + image + "\tDirect\t0\t" + sid + "\n")
+                    return 1;
+            }
+            for (auto sid : {"", "S-1-5-18", "S-1-5-21-1-2-3-01", "S-1-5-21-1-2-3-4294967296",
+                             "S-1-5-21-1-2-3-4-extra", "S-1-5-21-1-2-3-"})
+                if (ownerEvent(sid, image) != prefix + image + "\tDirect\t1\n")
+                    return 1;
+            const string misleading = "C:\\found process owner: S-1-5-21-1-2-3-4.exe";
+            if (ownerEvent("", misleading) != prefix + misleading + "\tDirect\t1\n" ||
+                ownerEvent("S-1-5-21-1-2-3-1001", "") != prefix + "\tDirect\t1\n")
+                return 1;
             Child test;
             Handle wr;
             DWORD written = 0;

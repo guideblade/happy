@@ -113,10 +113,20 @@ public partial class Shell
         Window? owner = null
     )
     {
+        var box = new StackPanel();
+        var heading = new TextBlock { Text = title, Style = Theme("Title") };
+        if (customTitle != null)
+            AppFonts.SetText(heading, (customTitle, AppFonts.UserText), (title, AppFonts.Body));
+        box.Children.Add(heading);
+        return (Dialog(box, customTitle + title, owner, scroll: true), box);
+    }
+
+    EditorDialog Dialog(Panel box, string title, Window? owner = null, bool scroll = false)
+    {
         EditorDialog w = new()
         {
             Owner = owner ?? this,
-            Title = customTitle + title,
+            Title = title,
             Style = Theme("Typography"),
             FontSize = 14,
             Background = Background,
@@ -125,18 +135,16 @@ public partial class Shell
         DarkCaption(w);
         EnableWebLinks(w);
         w.Resources.MergedDictionaries.Add(Resources);
-        var box = new StackPanel { Margin = new Thickness(24) };
+        box.Margin = new Thickness(24);
         Motion.Dialog(w, box);
-        w.Content = new ScrollViewer
-        {
-            Content = box,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-        };
-        var heading = new TextBlock { Text = title, Style = Theme("Title") };
-        if (customTitle != null)
-            AppFonts.SetText(heading, (customTitle, AppFonts.UserText), (title, AppFonts.Body));
-        box.Children.Add(heading);
-        return (w, box);
+        w.Content = scroll
+            ? new ScrollViewer
+            {
+                Content = box,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            }
+            : new Border { Child = box };
+        return w;
     }
 
     static void LabelField(UIElement control, string id, TextBlock label)

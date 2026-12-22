@@ -19,25 +19,81 @@ public partial class AppPicker : UserControl
     readonly List<string> selected = [];
     readonly HashSet<string> inspected = new(CI);
     readonly Dictionary<string, (string Name, bool Custom)> saved = new(CI);
-    readonly string? editing;
+    readonly Policy policy;
+    readonly string? editing,
+        editingSid;
     readonly Window owner;
     CancellationTokenSource scan = new();
     bool loading,
         started;
     int relatedCount;
 
-    internal AppPicker(Window owner, Policy policy, string? initial = null)
+    internal string? RuleSid
+    {
+        get;
+        set
+        {
+            if (CI.Equals(field, value))
+                return;
+            field = value;
+            ReadRules();
+            foreach (var choice in entries.Values)
+                choice.SetRoute(saved.GetValueOrDefault(choice.Entry.File));
+            UpdateSelection();
+        }
+    }
+
+    void ReadRules()
+    {
+        saved.Clear();
+        foreach (var r in policy.Rules.Where(r => r.Type == "App" && CI.Equals(r.UserSid, RuleSid)))
+            saved[r.Match] = (RouteLabel(policy, r.Via), policy.Names.ContainsKey(r.Via));
+    }
+
+    internal AppPicker(
+        Window owner,
+        Policy policy,
+        string? initial = null,
+        string? editingSid = null
+    )
     {
         InitializeComponent();
         this.owner = owner;
+        this.policy = policy;
         editing = initial;
-        foreach (var r in policy.Rules.Where(r => r.Type == "App"))
-            saved[r.Match] = (RouteLabel(policy, r.Via), policy.Names.ContainsKey(r.Via));
+        this.editingSid = editingSid;
+        if (editingSid == null)
+            ReadRules();
+        else
+            RuleSid = editingSid;
         if (!string.IsNullOrWhiteSpace(initial))
         {
             selected.Add(initial);
-            entries[initial] = new(AppEntry.Manual(initial), true);
+            entries[initial] = new(
+                AppEntry.Manual(initial),
+                true,
+                saved.GetValueOrDefault(initial)
+            );
         }
+        InstallationScope.ItemsSource = AppScope
+            .Options.Select(scope => new
+            {
+                Scope = scope,
+                Label = ScopeLabel(scope),
+                Inset = new Thickness(
+                    BorderMetrics.NestedOffset(BorderMetrics.ScopeDepth(scope)),
+                    0,
+                    0,
+                    0
+                ),
+                Font = scope == AppScope.All
+                || scope == AppScope.Global
+                || scope == AppScope.Unknown
+                    ? AppFonts.Body
+                    : AppFonts.UserText,
+            })
+            .ToArray();
+        InstallationScope.SelectedIndex = 0;
         Filter.SelectedIndex = 0;
         UpdateSelection();
         owner.ContentRendered += (_, _) =>
@@ -79,7 +135,7 @@ public partial class AppPicker : UserControl
         entries.Clear();
         inspected.Clear();
         foreach (var path in selected)
-            entries[path] = new(AppEntry.Manual(path), true);
+            entries[path] = new(AppEntry.Manual(path), true, saved.GetValueOrDefault(path));
         ShowResults();
         try
         {
@@ -89,7 +145,12 @@ public partial class AppPicker : UserControl
                     Merge(items);
             });
             var found = await AppCatalog.Load(
-                saved.Keys.Where(Path.IsPathFullyQualified).ToArray(),
+                policy
+                    .Rules.Where(r => r.Type == "App")
+                    .Select(r => r.Match)
+                    .Where(Path.IsPathFullyQualified)
+                    .Distinct(CI)
+                    .ToArray(),
                 token,
                 progress
             );
@@ -154,6 +215,9 @@ public partial class AppPicker : UserControl
         }
     }
 
+    bool InScope(Choice choice) =>
+        (InstallationScope.SelectedValue as AppScope ?? AppScope.All).Includes(choice.Scope);
+
     bool IsRelated(Choice choice) =>
         !choice.Picked && selected.Any(x => AppCatalog.Related(entries[x].Entry, choice.Entry));
 
@@ -161,12 +225,13 @@ public partial class AppPicker : UserControl
     {
         if (Results == null)
             return;
+        var scoped = entries.Values.Where(InScope);
         var pool = Filter.SelectedIndex switch
         {
-            1 => entries.Values.Where(c => c.Entry.Running),
-            2 => entries.Values.Where(IsRelated),
-            3 => entries.Values.Where(c => c.Picked),
-            _ => entries.Values.AsEnumerable(),
+            1 => scoped.Where(c => c.Entry.Running),
+            2 => scoped.Where(IsRelated),
+            3 => scoped.Where(c => c.Picked),
+            _ => scoped,
         };
         var choices = AppEntry
             .Search(pool.Select(c => c.Entry), Search.Text)
@@ -353,7 +418,7 @@ public partial class AppPicker : UserControl
             anyShared |= item.Entry.Shared;
         }
         PickedArea.Visibility = selected.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        relatedCount = entries.Values.Count(IsRelated);
+        relatedCount = entries.Values.Where(InScope).Count(IsRelated);
         bool related = Filter.SelectedIndex == 2;
         SeeRelated.Visibility =
             relatedCount > 0 || related ? Visibility.Visible : Visibility.Collapsed;
@@ -375,7 +440,7 @@ public partial class AppPicker : UserControl
             };
         Help.Visibility = Help.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         var existing = selected.FirstOrDefault(file =>
-            !CI.Equals(file, editing) && saved.ContainsKey(file)
+            !(CI.Equals(file, editing) && CI.Equals(editingSid, RuleSid)) && saved.ContainsKey(file)
         );
         Alert(
             existing != null
@@ -475,13 +540,27 @@ public partial class AppPicker : UserControl
         : INotifyPropertyChanged
     {
         public AppEntry Entry => entry;
+        public AppScope Scope { get; } = AppScope.For(entry.File);
+
         public override string ToString() => Entry.Description;
+
         public int SearchRank { get; set; }
         public string Detail =>
             Entry.Folder.Length == 0 ? Entry.Exe + Tr("  ·  All locations") : Entry.Detail;
         public string Status => route.Name == null ? Tr(Entry.Badge) : Tr("Rule · ");
         public string Route => route.Name ?? "";
         public FontFamily RouteFont => route.Custom ? AppFonts.UserText : AppFonts.Body;
+
+        public void SetRoute((string? Name, bool Custom) value)
+        {
+            if (route == value)
+                return;
+            route = value;
+            PropertyChanged?.Invoke(this, new(nameof(Status)));
+            PropertyChanged?.Invoke(this, new(nameof(Route)));
+            PropertyChanged?.Invoke(this, new(nameof(RouteFont)));
+        }
+
         bool chosen = picked;
         public bool Picked
         {

@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Interop;
+using System.Windows.Media;
 using Happy.Desktop;
 
 namespace Happy.Tests;
@@ -157,10 +158,19 @@ internal static partial class Tests
             source.RootVisual = toggle;
             toggle.UpdateLayout();
             var thumb = (FrameworkElement)toggle.Template.FindName("Thumb", toggle);
-            Expect(
-                toggle.Template.FindName("State", toggle) == null,
-                "no text on the switch track"
-            );
+            static bool ShowsText(DependencyObject item)
+            {
+                if (
+                    item is TextBlock { IsVisible: true } label
+                    && !string.IsNullOrWhiteSpace(label.Text)
+                )
+                    return true;
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++)
+                    if (ShowsText(VisualTreeHelper.GetChild(item, i)))
+                        return true;
+                return false;
+            }
+            Expect(toggle.IsVisible && !ShowsText(toggle), "no text on the unchecked switch");
             Expect(
                 new ToolTip { Style = (Style)theme[typeof(ToolTip)] }.Padding
                     == new Thickness(12, 8, 12, 8),
@@ -201,6 +211,7 @@ internal static partial class Tests
             );
             toggle.IsChecked = true;
             toggle.UpdateLayout();
+            Expect(toggle.IsVisible && !ShowsText(toggle), "no text on the checked switch");
             Expect(
                 Equals(toggle.ToolTip, "Выключить")
                     && thumb.HorizontalAlignment == HorizontalAlignment.Right,

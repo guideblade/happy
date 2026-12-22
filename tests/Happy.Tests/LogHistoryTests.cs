@@ -4,8 +4,39 @@ namespace Happy.Tests;
 
 internal static partial class Tests
 {
+    static void TestLogAccountDefaults()
+    {
+        const string alice = "S-1-5-21-1-2-3-1001";
+        const string bob = "S-1-5-21-1-2-3-1002";
+        var policy = new Policy();
+        policy.Put(
+            null,
+            "Global VPN",
+            "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=tls&sni=example.com"
+        );
+        policy.UserDefaults[alice] = "Block";
+        RouteDecision? Line(string sid) =>
+            Shell.LogAccountOverride(policy, new RouteSnapshot(policy), SampleApplication, sid);
+
+        Expect(
+            Line(alice) is { Via: "Block", Match: null } && Line(bob) == null,
+            "show the personal default once and omit inherited account lines"
+        );
+        policy.Rules.Add(new("App", SampleApplication, "Direct"));
+        Expect(Line(alice) == null, "a shared app rule takes precedence over personal defaults");
+        policy.Rules.Add(new("App", SampleApplication, "Block", alice));
+        Expect(
+            Line(alice) is { Via: "Block", Match.UserSid: alice } && Line(bob) == null,
+            "an account app rule stays explicit even when it equals the account default"
+        );
+        policy.Rules.Clear();
+        policy.UserDefaults.Remove(alice);
+        Expect(Line(alice) == null, "restoring inheritance removes the redundant account line");
+    }
+
     static void TestLogHistory()
     {
+        TestLogAccountDefaults();
         var folder = Path.Combine(Path.GetTempPath(), "Happy archive", "Журнал");
         var open = Happy.Desktop.Shell.LogFolderStartInfo(folder);
         Expect(
@@ -28,8 +59,7 @@ internal static partial class Tests
         );
         var marks = LogTimeline.QuarterHours(origin.AddSeconds(1), At(30), zone).ToArray();
         Expect(
-            marks.SequenceEqual([At(5), At(20)])
-                && marks.All(t => t.Minute % 15 == 0 && t.Second == 0),
+            marks.SequenceEqual([At(5), At(20)]) && marks.All(t => t.Offset == zone.BaseUtcOffset),
             "use local quarter hours even when the viewport starts between ticks"
         );
         Expect(
@@ -404,7 +434,17 @@ internal static partial class Tests
         var earlier = At(1).AddTicks(-1);
         history.Update(At(2), [a, Entry(At(1), "new.exe"), c]);
         history.Select(earlier, At(2));
-        _ = history.Activity;
+        var beforeUpdate = history.Activity;
+        var installation = new LogAppUpdate(At(1), "1.1.0", "1.2.0");
+        history.AppUpdated(installation);
+        history.AppUpdated(installation);
+        Expect(
+            history.Updates.Single() == installation
+                && history.Marker == earlier
+                && history.At(At(1)).Contains(a)
+                && history.Activity.SequenceEqual(beforeUpdate),
+            "app updates annotate existing activity without resetting the traffic window"
+        );
         history.Applied(At(2));
         history.Applied(At(1));
         history.Applied(At(1));
@@ -452,7 +492,7 @@ internal static partial class Tests
         history.Select(null, At(3));
         history.Update(At(64), []);
         Expect(
-            history.Landmarks.SequenceEqual([At(3)]),
+            history.Landmarks.SequenceEqual([At(3)]) && history.Updates.Count == 0,
             "keep boundaries needed by the lookbehind"
         );
         Expect(
@@ -460,8 +500,12 @@ internal static partial class Tests
             "age out idle boundaries"
         );
         history.Applied(At(65));
+        history.AppUpdated(installation with { At = At(65) });
         history.Clear();
-        Expect(history.Landmarks.Count == 0, "clear also removes apply boundaries");
+        Expect(
+            history.Landmarks.Count == 0 && history.Updates.Count == 0,
+            "clear removes both kinds of timeline events"
+        );
 
         history.Update(At(2), [a, Entry(At(1))]);
         history.Applied(At(1));

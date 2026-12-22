@@ -11,7 +11,11 @@ SetupArchitecture=x64
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.17763
+#ifdef FixtureDir
 PrivilegesRequired=lowest
+#else
+PrivilegesRequired=admin
+#endif
 DefaultGroupName=Happy
 DisableProgramGroupPage=yes
 DisableDirPage=yes
@@ -31,7 +35,7 @@ OutputBaseFilename=Happy-Setup-{#HappyVersion}-x64
 DefaultDirName={#FixtureDir}\app
 CreateUninstallRegKey=no
 #else
-DefaultDirName={localappdata}\Programs\RouteLock
+DefaultDirName={commonpf64}\Happy
 #endif
 
 [Languages]
@@ -39,8 +43,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
-en.Ready=Setup installs Happy for your Windows account and adds Happy Emergency Unlock to the Start menu.
-ru.Ready=Программа установит Happy для вашей учётной записи Windows и добавит в меню «Пуск» ярлык аварийной разблокировки.
+en.Ready=Setup installs Happy for all users of this computer and adds Happy Emergency Unlock to the Start menu.
+ru.Ready=Программа установит Happy для всех пользователей этого компьютера и добавит в меню «Пуск» ярлык аварийной разблокировки.
 en.FirstRun=On first launch, add a subscription or a single server. You choose when to connect.
 ru.FirstRun=При первом запуске добавьте подписку или отдельный сервер. Подключение включается вручную.
 en.ExitEditor=Exit Happy from the tray before continuing. Your VPN can stay connected.
@@ -69,17 +73,31 @@ Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{#FixtureDir}\menu\Happy"; Filename: "{app}\Happy.exe"; WorkingDir: "{app}"
 Name: "{#FixtureDir}\menu\{cm:Unlock}"; Filename: "{app}\Guard.exe"; IconFilename: "{app}\Happy.exe"; WorkingDir: "{app}"
 #else
-Name: "{userprograms}\Happy\Happy"; Filename: "{app}\Happy.exe"; WorkingDir: "{app}"
-Name: "{userprograms}\Happy\{cm:Unlock}"; Filename: "{app}\Guard.exe"; IconFilename: "{app}\Happy.exe"; WorkingDir: "{app}"
+Name: "{commonprograms}\Happy\Happy"; Filename: "{app}\Happy.exe"; WorkingDir: "{app}"
+Name: "{commonprograms}\Happy\{cm:Unlock}"; Filename: "{app}\Guard.exe"; IconFilename: "{app}\Happy.exe"; WorkingDir: "{app}"
 #endif
 
 [Run]
-Filename: "{app}\Happy.exe"; Description: "{cm:LaunchProgram,Happy}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+#ifndef FixtureDir
+Filename: "{app}\Happy.exe"; Parameters: "--migrate-install"; WorkingDir: "{app}"; Flags: runasoriginaluser runhidden waituntilterminated; BeforeInstall: RecordAppUpdate
+Filename: "{app}\Happy.exe"; Description: "{cm:LaunchProgram,Happy}"; WorkingDir: "{app}"; Flags: runasoriginaluser nowait postinstall skipifsilent
 
-Filename: "{app}\Happy.exe"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent; Check: RestartEditor
-Filename: "{app}\Happy.exe"; Parameters: "--updated-in-tray"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent; Check: RestartInTray
+Filename: "{app}\Happy.exe"; WorkingDir: "{app}"; Flags: runasoriginaluser nowait skipifnotsilent; Check: RestartEditor
+Filename: "{app}\Happy.exe"; Parameters: "--updated-in-tray"; WorkingDir: "{app}"; Flags: runasoriginaluser nowait skipifnotsilent; Check: RestartInTray
+
+#endif
 
 [Code]
+#ifndef FixtureDir
+#define EditorDigest GetSHA256OfFile(AddBackslash(Payload) + "Happy.dll")
+var
+  PreviousVersion, PreviousDigest: String;
+  ClearReceipt: Boolean;
+
+procedure GetSystemTimeAsFileTime(var Ticks: Int64);
+  external 'GetSystemTimeAsFileTime@kernel32.dll stdcall setuponly';
+#endif
+
 function RestartEditor: Boolean;
 begin
   Result := ExpandConstant('{param:HAPPYUPDATE|}') = 'restart';
@@ -128,6 +146,65 @@ begin
   Result := (Flags <> $FFFFFFFF) and ((Flags and $400) <> 0);
 end;
 
+#ifndef FixtureDir
+{ Only inspect the protected, shared editor. Capture its identity before replacement. }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Editor: String;
+  MS, LS: Cardinal;
+  Incoming: Int64;
+begin
+  if CurStep <> ssInstall then
+    Exit;
+  Editor := ExpandConstant('{app}\Happy.dll');
+  if Redirected(Editor) then
+    Exit;
+  ClearReceipt := not FileExists(Editor);
+  if ClearReceipt or not GetVersionNumbers(Editor, MS, LS) or
+     not StrToVersion('{#HappyVersion}.0', Incoming) then
+    Exit;
+  ClearReceipt := ComparePackedVersion(PackVersionNumbers(MS, LS and $FFFF0000), Incoming) > 0;
+  PreviousVersion := IntToStr(MS shr 16) + '.' + IntToStr(MS and $FFFF) + '.' +
+    IntToStr(LS shr 16);
+  if PreviousVersion = '{#HappyVersion}' then
+  try
+    PreviousDigest := GetSHA256OfFile(Editor);
+  except
+    Log('Could not identify the previous Happy build.');
+  end;
+end;
+
+{ The first [Run] entry follows a successful install. Silent restarts already
+  run before ssPostInstall, so publish the receipt here, before any editor starts. }
+procedure RecordAppUpdate;
+var
+  Editor, Receipt: String;
+  Ticks: Int64;
+begin
+  try
+    Editor := ExpandConstant('{app}\Happy.dll');
+    if Redirected(Editor) or (CompareText(GetSHA256OfFile(Editor), '{#EditorDigest}') <> 0) then
+      Exit;
+    if ClearReceipt then
+    begin
+      RegDeleteValue(HKLM64, 'Software\Happy', 'AppUpdate');
+      Exit;
+    end;
+    if PreviousVersion = '' then
+      Exit;
+    if (PreviousVersion = '{#HappyVersion}') and
+       ((PreviousDigest = '') or (CompareText(PreviousDigest, '{#EditorDigest}') = 0)) then
+      Exit;
+    GetSystemTimeAsFileTime(Ticks);
+    Receipt := IntToStr(Ticks) + '|' + PreviousVersion + '|{#HappyVersion}';
+    if not RegWriteStringValue(HKLM64, 'Software\Happy', 'AppUpdate', Receipt) then
+      Log('Could not write the Happy update receipt.');
+  except
+    Log('Could not record the Happy update.');
+  end;
+end;
+#endif
+
 function RuntimeReady: Boolean;
 var
   Root: String;
@@ -151,7 +228,7 @@ begin
   end;
 end;
 
-{ Setup only replaces the per-user editor and the payload for future provisioning.
+{ Setup only replaces the shared editor and the payload for future provisioning.
   The active router runs from Program Files. Keep its recovery shortcut until disconnect. }
 function EditorOpen: Boolean;
 begin
@@ -184,24 +261,45 @@ begin
     Result := Result + NewLine + NewLine + CustomMessage('RuntimeNote');
 end;
 
-{ Use the incoming build even when upgrading an editor that predates backups.
-  The helper always runs as the installing user and accepts no destination. }
+{ The original user may not have access to an administrator's temp directory.
+  Stage the incoming helper in a fresh machine-protected folder, then run it
+  under the original account. Never launch a previous user-writable copy. }
 function BackupSettings: Boolean;
+#ifndef FixtureDir
 var
-  Code: Integer;
+  Code, I: Integer;
+  Stage: String;
+  Files: TArrayOfString;
+#endif
 begin
-  ExtractTemporaryFile('Happy.exe');
-  ExtractTemporaryFile('Happy.dll');
-  ExtractTemporaryFile('Happy.Core.dll');
-  ExtractTemporaryFile('Happy.Windows.dll');
-  ExtractTemporaryFile('Happy.deps.json');
-  ExtractTemporaryFile('Happy.runtimeconfig.json');
 #ifdef FixtureDir
-  { Local package tests must never touch the developer's live settings. }
   Result := True;
 #else
-  Result := Exec(ExpandConstant('{tmp}\Happy.exe'), '--backup-before-install',
-    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Result := False;
+  Stage := ExpandConstant('{commonpf64}\Happy-Setup-') + IntToStr(Random(1000000000));
+  if not CreateDir(Stage) then
+    Exit;
+  try
+    SetArrayLength(Files, 6);
+    Files[0] := 'Happy.exe';
+    Files[1] := 'Happy.dll';
+    Files[2] := 'Happy.Core.dll';
+    Files[3] := 'Happy.Windows.dll';
+    Files[4] := 'Happy.deps.json';
+    Files[5] := 'Happy.runtimeconfig.json';
+    for I := 0 to GetArrayLength(Files) - 1 do
+    begin
+      ExtractTemporaryFile(Files[I]);
+      if not CopyFile(ExpandConstant('{tmp}\') + Files[I], Stage + '\' + Files[I], True) then
+        Exit;
+    end;
+    Result := ExecAsOriginalUser(Stage + '\Happy.exe', '--backup-before-install',
+      Stage, SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  finally
+    for I := 0 to GetArrayLength(Files) - 1 do
+      DeleteFile(Stage + '\' + Files[I]);
+    RemoveDir(Stage);
+  end;
 #endif
 end;
 
@@ -213,7 +311,12 @@ begin
   Result := '';
   App := ExpandConstant('{app}');
   if Redirected(App) or Redirected(ExtractFileDir(App)) or
-     Redirected(ExpandConstant('{userprograms}\Happy')) then
+#ifdef FixtureDir
+     (CompareText(App, ExpandConstant('{#FixtureDir}\app')) <> 0) then
+#else
+     (CompareText(App, ExpandConstant('{commonpf64}\Happy')) <> 0) or
+     Redirected(ExpandConstant('{commonprograms}\Happy')) then
+#endif
     Result := CustomMessage('UnsafeFolder')
   else if (not EditorExited) or EditorOpen then
     Result := CustomMessage('ExitEditor')
@@ -244,24 +347,16 @@ begin
     SuppressibleMsgBox(CustomMessage('CloseHappy'), mbError, MB_OK, IDOK);
 end;
 
-procedure CurStepChanged(Step: TSetupStep);
-var
-  Entry, Key, OldCommand: String;
-begin
-#ifndef FixtureDir
-  Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
-  OldCommand := '"' + ExpandConstant('{app}\Happy.exe') + '"';
-  if (Step = ssPostInstall) and RegQueryStringValue(HKCU, Key, 'Happy', Entry) and
-     (CompareText(Entry, OldCommand) = 0) and (Length(OldCommand + ' --sign-in') <= 260) then
-    RegWriteStringValue(HKCU, Key, 'Happy', OldCommand + ' --sign-in');
-#endif
-end;
-
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Entry, Key, OldCommand: String;
 begin
 #ifndef FixtureDir
+  if Step = usPostUninstall then
+  begin
+    RegDeleteValue(HKLM64, 'Software\Happy', 'EarlyUpdates');
+    RegDeleteValue(HKLM64, 'Software\Happy', 'AppUpdate');
+  end;
   Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
   OldCommand := '"' + ExpandConstant('{app}\Happy.exe') + '"';
   if (Step = usUninstall) and RegQueryStringValue(HKCU, Key, 'Happy', Entry) and

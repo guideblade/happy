@@ -16,7 +16,8 @@ internal static partial class Tests
         )
         {
             Expect(
-                request.RequestUri?.Host == "example.test" && request.Method == HttpMethod.Get,
+                request.RequestUri?.AbsoluteUri == "https://example.test/servers"
+                    && request.Method == HttpMethod.Get,
                 "retry only the subscription URL"
             );
             int index = Requests++;

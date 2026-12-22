@@ -1,7 +1,10 @@
 using System.Net.Sockets;
 using Happy.Tests;
 
+var total = Stopwatch.StartNew();
 Tests.Run();
+await ScopedRoutingTests.Run();
+var elapsed = Stopwatch.StartNew();
 var policy = new Policy();
 string example =
     "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=tls&sni=example.com";
@@ -35,7 +38,8 @@ if (websocket?["type"]?.ToString() != "ws" || websocket["path"]?.ToString() != "
     throw new InvalidDataException(
         "Subscription did not preserve the WebSocket transport and path."
     );
-Console.WriteLine("Base64 VLESS + WS and subscription persistence passed");
+Tests.Passed("Base64 VLESS + WS and subscription persistence", elapsed);
+elapsed.Restart();
 var community = new DomainList
 {
     Name = "Community",
@@ -75,10 +79,11 @@ int code = await RuleClient.Send(pipeQuery, digest =>
 });
 if (code != 0)
     throw new Exception("Rule pipe verification failed");
+
 // A worker can exit successfully before it has ever read the request.
 if (await RuleClient.Send(pipeQuery, _ => 0) != RuleUpdate.Timeout)
     throw new Exception("An unconnected worker must not acknowledge a rule update.");
-Console.WriteLine("Local rule transport passed");
+Tests.Passed("Local rule transport", elapsed);
 var baseline = new Dictionary<string, string>
 {
     ["store.example"] = "Direct",
@@ -212,6 +217,7 @@ finally
 {
     File.Delete(cachePath);
 }
+Tests.Summary(total);
 
 void SetGroups(bool enabled)
 {
@@ -228,6 +234,7 @@ async Task CheckRoutes(
     bool cleared = false
 )
 {
+    var duration = Stopwatch.StartNew();
     var local = Engine.Local();
     var cfg = JsonNode.Parse(Engine.Build(policy, paused, local.inbound))!.AsObject();
     cfg["experimental"] = Engine.MappingCache(cachePath);
@@ -249,40 +256,10 @@ async Task CheckRoutes(
     cfg["route"]!["rules"]!
         .AsArray()
         .Insert(0, new JsonObject { ["inbound"] = "test-dns", ["action"] = "hijack-dns" });
-    Dictionary<string, TcpListener> destinations = [];
-    foreach (var item in cfg["outbounds"]!.AsArray())
+    var probe = new LoopbackProbe(local.proxy.Port, local.auth, phase, policy);
+    using (probe)
     {
-        string tag = item!["tag"]!.ToString();
-        var dest = new TcpListener(IPAddress.Loopback, 0);
-        dest.Start();
-        destinations.Add(tag, dest);
-        var obj = item.AsObject();
-        obj.Clear();
-        obj["type"] = "http";
-        obj["tag"] = tag;
-        obj["server"] = "127.0.0.1";
-        obj["server_port"] = ((IPEndPoint)dest.LocalEndpoint).Port;
-    }
-    using var engine = Engine.Run(cfg.ToJsonString(), false);
-    engine.BeginOutputReadLine();
-    engine.BeginErrorReadLine();
-    try
-    {
-        for (int i = 0; i < 60; i++)
-        {
-            if (engine.HasExited)
-                throw new Exception("Engine exited");
-            try
-            {
-                using var client = new TcpClient();
-                await client.ConnectAsync(IPAddress.Loopback, local.proxy.Port);
-                break;
-            }
-            catch (SocketException) when (i < 59)
-            {
-                await Task.Delay(60);
-            }
-        }
+        await probe.Start(cfg);
         if (populateCache)
         {
             using var dns = new UdpClient(AddressFamily.InterNetwork);
@@ -303,48 +280,17 @@ async Task CheckRoutes(
                 addresses.Add(await QueryMapping(dns, host, ipv6), host);
         }
         // A restart must preserve address identities without preserving obsolete routes.
-        var probe = new LoopbackProbe(local.proxy.Port, local.auth, destinations);
         foreach (var (host, expected) in expectedRoutes)
-            await Verify(host, host, expected);
+            await probe.Check(host, host, expected);
         foreach (var (address, host) in addresses)
         {
             if (cleared)
-                await Verify(address, host, "Block");
+                await probe.Check(address, host, "Block");
             else if (expectedRoutes.TryGetValue(host, out var route))
-                await Verify(address, host, route);
-        }
-        Console.WriteLine($"Loopback: {phase} passed");
-
-        async Task Verify(string address, string host, string expected)
-        {
-            try
-            {
-                await probe.Check(address, host, expected);
-                if (engine.HasExited)
-                    throw new InvalidOperationException("Engine exited during the probe.");
-                if (destinations.Values.Any(listener => listener.Pending()))
-                    throw new InvalidOperationException("Unexpected outbound connection.");
-            }
-            catch (Exception error)
-            {
-                var other = destinations.FirstOrDefault(pair => pair.Value.Pending()).Key;
-                var actual = other == null ? "" : $", reached {policy.Label(other)}";
-                var target = address == host ? host : $"{host} ({address})";
-                throw new InvalidOperationException(
-                    $"Loopback {phase}: {target} expected {policy.Label(expected)}{actual}.",
-                    error
-                );
-            }
+                await probe.Check(address, host, route);
         }
     }
-    finally
-    {
-        if (!engine.HasExited)
-            engine.Kill();
-        engine.WaitForExit(3000);
-        foreach (var dest in destinations.Values)
-            dest.Stop();
-    }
+    Tests.Passed(phase, duration, probe.Count);
 }
 
 // Query only the isolated DNS inbound. Each synthetic response has one A or AAAA answer.

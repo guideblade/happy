@@ -1,20 +1,87 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 
 namespace Happy.Desktop;
 
 public partial class Shell
 {
+    const string UpdateRateLimit = "GitHub rate limit. Retry at {0}.";
+
     UpdateMode updateMode = UpdateMode.Check;
     AppRelease? appRelease;
     CancellationTokenSource? updateWork;
-    DateTime nextUpdateCheck;
+    DateTimeOffset nextUpdateCheck;
+    DateTimeOffset? lastUpdateCheck;
     bool updatesStarted,
-        updateReady,
-        checkedForUpdate;
+        updateReady;
     int downloadPercent;
     string updateActivity = "";
     string updateError = "";
+    int earlyKeyIndex;
+    long lastEarlyKey;
+    bool earlyUpdates;
+    bool changingEarlyUpdates;
+
+    void InitializeEarlyUpdatesCode()
+    {
+        SettingsPage.IsVisibleChanged += (_, _) =>
+        {
+            earlyKeyIndex = 0;
+            if (!SettingsPage.IsVisible)
+                EarlyUpdatesRow.Visibility = Visibility.Collapsed;
+        };
+        Deactivated += (_, _) => earlyKeyIndex = 0;
+        PreviewMouseDown += (_, _) => earlyKeyIndex = 0;
+        PreviewKeyDown += EarlyUpdatesKey;
+    }
+
+    // FocusCues runs before routed key events. Typing on the page should not
+    // outline the last clicked button or the entire scroll viewer.
+    internal bool IsEarlyUpdatesKey(Key key, ModifierKeys modifiers, object? target) =>
+        key is >= Key.A and <= Key.Z
+        && SettingsPage.IsVisible
+        && !Overlay.IsVisible
+        && (modifiers & ~ModifierKeys.Shift) == 0
+        && target is not (TextBoxBase or PasswordBox or ComboBox or ComboBoxItem);
+
+    // Track only the matched prefix. The code reveals a control and never changes a preference.
+    void EarlyUpdatesKey(object sender, KeyEventArgs e)
+    {
+        const string code = "EARLYBIRD";
+        if (e.Key is Key.LeftShift or Key.RightShift)
+            return;
+        if (!IsEarlyUpdatesKey(e.Key, Keyboard.Modifiers, e.OriginalSource))
+        {
+            earlyKeyIndex = 0;
+            return;
+        }
+        if (e.IsRepeat)
+            return;
+        long now = Environment.TickCount64;
+        if (now - lastEarlyKey > 10000)
+            earlyKeyIndex = 0;
+        lastEarlyKey = now;
+        if (e.Key != Key.A + (code[earlyKeyIndex] - 'A'))
+        {
+            earlyKeyIndex = e.Key == Key.E ? 1 : 0;
+            return;
+        }
+        if (++earlyKeyIndex != code.Length)
+            return;
+        earlyKeyIndex = 0;
+        Motion.Show(EarlyUpdatesRow);
+        SettingsPage.UpdateLayout();
+        UpdatesCard.BringIntoView(
+            new Rect(
+                0,
+                0,
+                UpdatesCard.ActualWidth,
+                UpdatesCard.ActualHeight + BorderMetrics.CardGap
+            )
+        );
+    }
 
     void InitializeAppUpdates()
     {
@@ -25,12 +92,78 @@ public partial class Shell
     internal void StartAppUpdates()
     {
         updateMode = AppUpdates.Load(AppUpdates.Folder);
+        InitializeEarlyUpdates();
         InitializeAppUpdates();
         UpdateModePicker.SelectionChanged += UpdatePreferenceChanged;
         ContentRendered += ShowMissedReleases;
         Closed += (_, _) => updateWork?.Cancel();
-        nextUpdateCheck = DateTime.UtcNow.AddSeconds(15);
+        nextUpdateCheck = DateTimeOffset.UtcNow.AddSeconds(15);
         updatesStarted = true;
+    }
+
+    void InitializeEarlyUpdates()
+    {
+        earlyUpdates = Machine.EarlyUpdatesEnabled();
+        EarlyUpdatesToggle.IsChecked = earlyUpdates;
+        EarlyUpdatesToggle.Checked += EarlyUpdatesChanged;
+        EarlyUpdatesToggle.Unchecked += EarlyUpdatesChanged;
+    }
+
+    async void EarlyUpdatesChanged(object sender, RoutedEventArgs e)
+    {
+        bool enabled = EarlyUpdatesToggle.IsChecked == true;
+        if (enabled == earlyUpdates || changingEarlyUpdates)
+            return;
+        changingEarlyUpdates = true;
+        updateActivity = "Waiting for Windows administrator approval…";
+        ShowAppUpdate();
+        bool saved = false;
+        try
+        {
+            await Machine.SetEarlyUpdates(enabled);
+            saved = true;
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            Say(Tr("Couldn’t save update settings."), true);
+        }
+        finally
+        {
+            changingEarlyUpdates = false;
+            updateActivity = "";
+            RefreshEarlyUpdates();
+            ShowAppUpdate();
+        }
+        if (saved && earlyUpdates != enabled)
+            Say(Tr("Couldn’t save update settings."), true);
+    }
+
+    void RefreshEarlyUpdates()
+    {
+        bool previous = earlyUpdates;
+        earlyUpdates = Machine.EarlyUpdatesEnabled();
+        if (EarlyUpdatesToggle.IsChecked != earlyUpdates)
+            EarlyUpdatesToggle.IsChecked = earlyUpdates;
+        if (previous == earlyUpdates)
+            return;
+        if (
+            EarlyUpdatesToggle.IsVisible
+            && EarlyUpdatesToggle.Template?.FindName("Thumb", EarlyUpdatesToggle)
+                is FrameworkElement thumb
+        )
+            Motion.SlideThumb(thumb);
+        // An administrator in another session may have changed the shared policy.
+        updateWork?.Cancel();
+        appRelease = null;
+        updateReady = false;
+        lastUpdateCheck = null;
+        if (updateError != UpdateRateLimit)
+        {
+            updateError = "";
+            nextUpdateCheck = DateTimeOffset.UtcNow;
+        }
+        ShowAppUpdate();
     }
 
     void UpdatePreferenceChanged(object sender, SelectionChangedEventArgs e)
@@ -50,28 +183,88 @@ public partial class Shell
         }
         updateMode = selected;
         updateWork?.Cancel();
-        nextUpdateCheck = DateTime.UtcNow;
+        if (updateError != UpdateRateLimit)
+            nextUpdateCheck = DateTimeOffset.UtcNow;
         ShowAppUpdate();
     }
 
+    // A successful check authorizes a manual download for an hour, independent
+    // of release publication time and the next scheduled background check.
+    bool RecentUpdateCheck(DateTimeOffset now) =>
+        lastUpdateCheck is { } at && now >= at && now - at <= TimeSpan.FromHours(1);
+
     void TickAppUpdates()
     {
-        if (!updatesStarted || exiting || updateWork != null)
+        if (!updatesStarted || exiting || changingEarlyUpdates)
             return;
-        if (updateMode != UpdateMode.Manual && DateTime.UtcNow >= nextUpdateCheck)
+        RefreshEarlyUpdates();
+        if (updateWork != null)
+            return;
+        var now = DateTimeOffset.UtcNow;
+        if (updateMode != UpdateMode.Manual && now >= nextUpdateCheck)
             _ = FetchAppUpdate(check: true);
+        else if (appRelease is { } release && !release.IsAvailable(now))
+        {
+            AcceptAppUpdate(null, release.AvailableAt);
+            ShowAppUpdate();
+        }
+        else if (
+            !updateReady
+            && UpdateAction.Visibility == Visibility.Visible
+            && !RecentUpdateCheck(now)
+        )
+            ShowAppUpdate();
         else if (!IsVisible && CanInstallAutomatically())
             _ = InstallAppUpdate("tray");
     }
 
     void CheckUpdatesNow(object sender, RoutedEventArgs e) => _ = FetchAppUpdate(check: true);
 
+    void SidebarUpdateClicked(object sender, RoutedEventArgs e)
+    {
+        ShowPage(SettingsTab);
+        SettingsPage.UpdateLayout();
+        UpdatesCard.BringIntoView();
+        // Use the same eligibility checks and download or restart action as Settings.
+        if (UpdateAction.IsVisible && UpdateAction.IsEnabled)
+            UpdateAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
     void UpdateClicked(object sender, RoutedEventArgs e)
     {
+        var now = DateTimeOffset.UtcNow;
+        if (appRelease?.IsAvailable(now) != true || (!updateReady && !RecentUpdateCheck(now)))
+        {
+            ShowAppUpdate();
+            return;
+        }
         if (updateReady)
             _ = InstallAppUpdate("restart");
         else
             _ = FetchAppUpdate(check: false);
+    }
+
+    void UpdateFailed(GitHubRateLimitException limit) =>
+        UpdateFailed(UpdateRateLimit, limit.RetryAt);
+
+    void UpdateFailed(string message, DateTimeOffset? retryAt = null)
+    {
+        appRelease = null;
+        updateReady = false;
+        lastUpdateCheck = null;
+        updateError = message;
+        nextUpdateCheck = retryAt ?? DateTimeOffset.UtcNow.AddHours(1);
+    }
+
+    void AcceptAppUpdate(AppRelease? release, DateTimeOffset? retryAt)
+    {
+        appRelease = release;
+        updateReady = false;
+        var now = DateTimeOffset.UtcNow;
+        lastUpdateCheck = now;
+        nextUpdateCheck = now.AddDays(1);
+        if (updateMode != UpdateMode.Manual && retryAt is { } retry && retry < nextUpdateCheck)
+            nextUpdateCheck = retry;
     }
 
     async Task FetchAppUpdate(bool check)
@@ -88,17 +281,38 @@ public partial class Shell
         {
             if (check)
             {
+                appRelease = null;
+                updateReady = false;
+                lastUpdateCheck = null;
                 updateActivity = "Checking GitHub…";
                 ShowAppUpdate();
-                var found = await AppUpdates.Check(timed.Token);
-                bool cached = found != null && await found.IsCached(AppUpdates.Folder, timed.Token);
+                var (found, retryAt) = await AppUpdates.Check(timed.Token);
                 timed.Token.ThrowIfCancellationRequested();
-                appRelease = found;
+                AcceptAppUpdate(found, retryAt);
+                if (found == null)
+                    return;
+            }
+
+            if (appRelease is { } candidate)
+            {
+                if (!candidate.IsAvailable(DateTimeOffset.UtcNow))
+                {
+                    AcceptAppUpdate(null, candidate.AvailableAt);
+                    return;
+                }
+                if (!check)
+                {
+                    updateActivity = "Verifying installer…";
+                    ShowAppUpdate();
+                }
+                bool cached = await candidate.IsCached(AppUpdates.Folder, timed.Token);
+                timed.Token.ThrowIfCancellationRequested();
                 updateReady = cached;
             }
 
             if (
                 appRelease is { } release
+                && release.IsAvailable(DateTimeOffset.UtcNow)
                 && !updateReady
                 && (
                     !check || release.Automatic(updateMode, UpdateMode.Download, AppUpdates.Current)
@@ -118,20 +332,23 @@ public partial class Shell
                     ShowAppUpdate();
                 });
                 await release.Download(AppUpdates.Folder, progress, timed.Token);
-                work.Token.ThrowIfCancellationRequested();
+                timed.Token.ThrowIfCancellationRequested();
                 updateReady = true;
             }
-            checkedForUpdate = true;
-            nextUpdateCheck = DateTime.UtcNow.AddDays(1);
+            nextUpdateCheck = DateTimeOffset.UtcNow.AddDays(1);
         }
         catch (OperationCanceledException) when (work.IsCancellationRequested) { }
+        catch (GitHubRateLimitException limit)
+        {
+            UpdateFailed(limit);
+        }
         catch (Exception ex)
         {
-            updateError =
+            UpdateFailed(
                 ex is InvalidDataException ? "Couldn’t verify this release. Try again later."
                 : downloading ? "Couldn’t download the update. Try again later."
-                : "Couldn’t check for updates. Try again later.";
-            nextUpdateCheck = DateTime.UtcNow.AddHours(1);
+                : "Couldn’t check for updates. Try again later."
+            );
         }
         finally
         {
@@ -154,28 +371,43 @@ public partial class Shell
 
     bool CanInstallAutomatically() =>
         updatesStarted
+        && !changingEarlyUpdates
         && !exiting
         && updateReady
         && updateWork == null
         && updateError == ""
-        && appRelease?.Automatic(updateMode, UpdateMode.Install, AppUpdates.Current) == true
+        && appRelease is { } release
+        && release.IsAvailable(DateTimeOffset.UtcNow)
+        && release.Automatic(updateMode, UpdateMode.Install, AppUpdates.Current)
         && lastMode != "TRIAL"
         && EditorIdle();
 
     async Task InstallAppUpdate(string after)
     {
-        if (updateWork != null || !updateReady || appRelease is not { } release || exiting)
+        if (
+            updateWork != null
+            || !updateReady
+            || appRelease is not { } release
+            || !release.IsAvailable(DateTimeOffset.UtcNow)
+            || exiting
+        )
             return;
         using var work = new CancellationTokenSource();
         updateWork = work;
         updateActivity = "Verifying installer…";
         updateError = "";
         ShowAppUpdate();
+        bool verified = false;
         try
         {
             // Keep a read-only sharing lock through CreateProcess. A user can
             // restore the editor or change preferences during the asynchronous hash.
             using var installer = await release.VerifyInstaller(AppUpdates.Folder, work.Token);
+            using var timed = CancellationTokenSource.CreateLinkedTokenSource(work.Token);
+            timed.CancelAfter(TimeSpan.FromSeconds(30));
+            await AppUpdates.Revalidate(release, timed.Token);
+            timed.Token.ThrowIfCancellationRequested();
+            verified = true;
             if (exiting || work.IsCancellationRequested || after == "tray" && IsVisible)
                 return;
             if (
@@ -192,7 +424,7 @@ public partial class Shell
             using var setup = Process.Start(
                 new ProcessStartInfo(installer.Name)
                 {
-                    UseShellExecute = false,
+                    UseShellExecute = true,
                     WorkingDirectory = AppUpdates.Folder,
                     ArgumentList =
                     {
@@ -210,12 +442,23 @@ public partial class Shell
             Close();
         }
         catch (OperationCanceledException) when (work.IsCancellationRequested) { }
-        catch (Exception ex)
+        catch (GitHubRateLimitException limit)
         {
-            updateReady = ex is not (InvalidDataException or FileNotFoundException);
-            updateError = updateReady
-                ? "Couldn’t start the installer."
-                : "Couldn’t verify this release. Try again later.";
+            UpdateFailed(limit);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+            when (verified && ex.NativeErrorCode == 1223)
+        {
+            // A declined elevation prompt must not start another automatic attempt.
+            updateError = "Installation cancelled. Choose Install and restart to try again.";
+        }
+        catch (Exception)
+        {
+            UpdateFailed(
+                verified
+                    ? "Couldn’t start the installer."
+                    : "Couldn’t verify this release. Try again later."
+            );
         }
         finally
         {
@@ -228,24 +471,36 @@ public partial class Shell
 
     void ShowAppUpdate()
     {
-        bool available = appRelease != null;
+        var now = DateTimeOffset.UtcNow;
+        bool updateAvailable = appRelease?.IsAvailable(now) == true;
         bool working = updateActivity != "";
-        CheckUpdateButton.IsEnabled = !working;
-        UpdateIndicator.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
-        UpdateAction.Visibility = available && !working ? Visibility.Visible : Visibility.Collapsed;
+        EarlyUpdatesToggle.IsEnabled = !working;
+        bool offer = updateAvailable && (updateReady || RecentUpdateCheck(now));
+        bool showCheck = !offer && !(working && updateAvailable);
+        CheckUpdateButton.Visibility = showCheck ? Visibility.Visible : Visibility.Collapsed;
+        CheckUpdateButton.IsEnabled = showCheck && !working;
+        UpdateIndicator.Visibility = updateAvailable ? Visibility.Visible : Visibility.Collapsed;
+        UpdateAction.IsEnabled = offer && !working;
+        UpdateAction.Visibility = offer && !working ? Visibility.Visible : Visibility.Collapsed;
         UpdateAction.Content = updateReady ? Tr("Install and restart") : Tr("Download update");
+        SidebarUpdate.Content = updateReady ? Tr("Update") : Tr("Download update");
         UpdateStatus.Foreground = Paint(
             updateError != "" ? "DangerText"
-            : available ? "AccentText"
+            : updateAvailable ? "AccentText"
             : "Muted"
         );
         UpdateStatus.Text =
             working
                 ? Tr(updateActivity)
                     + (updateActivity == "Downloading update" ? $" · {downloadPercent}%" : "")
+            : updateError == UpdateRateLimit
+                ? string.Format(
+                    Tr(UpdateRateLimit),
+                    nextUpdateCheck.ToLocalTime().ToString("HH:mm:ss", DisplayCulture)
+                )
             : updateError != "" ? Tr(updateError)
-            : appRelease == null
-                ? checkedForUpdate ? Tr("Happy is up to date.")
+            : appRelease == null || !updateAvailable
+                ? lastUpdateCheck != null ? Tr("Happy is up to date.")
                     : ""
             : (
                 updateReady ? Tr("Ready to install")

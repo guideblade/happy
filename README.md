@@ -10,10 +10,10 @@ A Windows desktop app for routing different apps, domains and IP ranges through 
 
 ## Get started
 
-1. Download [Happy Setup for Windows x64](https://github.com/guideblade/happy/releases/latest) and run `Happy-Setup-1.1.0-x64.exe`.
-2. Start Happy. On **Home**, choose **Add route**.
+1. Download [Happy Setup for Windows x64](https://github.com/guideblade/happy/releases/latest) and run `Happy-Setup-1.2.0-x64.exe`.
+2. Start Happy. On **Home**, choose **Add route** for a VPN. To use rules without a VPN, choose **Routing rules → Global → Default → Direct**. Direct uses your regular internet connection and exposes your public IP address.
 
-**Settings → Updates** checks GitHub at startup and daily. Automatic downloads and installation are optional. Your VPN stays connected during editor updates. [Installation and recovery](docs/Guide.md#install-update-or-remove-happy)
+**Settings → Updates** checks GitHub at startup and daily. Happy offers verified stable updates from `main`. Automatic downloads and installation are optional. Your VPN stays connected during editor updates. [Installation and recovery](docs/Guide.md#install-update-or-remove-happy)
 
 ## How it works
 
@@ -23,10 +23,10 @@ A Windows desktop app for routing different apps, domains and IP ranges through 
 | Other subdomains of `example.org` | Second VPN |
 | One selected application | Direct |
 | `192.0.2.0/24` | Block |
-| Everything else | Default VPN |
+| Everything else | Account default, inherited from Global unless overridden |
 
 - **Routes** accept a VLESS link, a supported JSON configuration, a single-peer WireGuard file, or a provider subscription.
-- **Rules** match exact hosts, domain suffixes, IP addresses, CIDRs and executable paths.
+- **Rules** match exact hosts, domain suffixes, IP addresses, CIDRs and executable paths. Override a shared rule or the default route for a Windows account. Choose **Use Global** to restore inheritance.
 - **[Logs](docs/Guide.md#logs)** shows the router’s decisions for new connections. Expand an app to inspect its processes or select its rule to edit it.
 - **Tools** includes a live HTTPS check through a selected VPN and an on-demand public IP lookup.
 
@@ -40,7 +40,7 @@ Read the [Windows guide](docs/Guide.md) for setup, recovery, data handling and r
 
 ## Build
 
-Use Windows x64 with PowerShell 7.2 or newer, the .NET 10 SDK, MSVC with the x64 C++ workload and the Windows SDK. Visual Studio Build Tools are sufficient.
+Use Windows x64 with PowerShell 7.2 or newer, Go with toolchain downloads enabled, the .NET 10 SDK, MSVC with the x64 C++ workload and the Windows SDK. Visual Studio Build Tools are sufficient.
 
 For the tested Windows installer, run this from the repository root.
 

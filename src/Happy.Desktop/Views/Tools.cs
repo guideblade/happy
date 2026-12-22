@@ -16,7 +16,7 @@ public partial class Shell
         "M3 10A13 13 0 0 1 21 10M6 14A9 9 0 0 1 18 14M9 18A5 5 0 0 1 15 18M12 21V21.2";
     const string TimeSymbol = "M2 12A10 10 0 1 1 22 12A10 10 0 1 1 2 12M12 6V12L16 15";
     const string BuildingSymbol = "M2 22H22 M5 22V3H16V22 M16 10H20V22 M9 7H12 M9 11H12 M9 15H12";
-    readonly List<(string Name, string Value)> ipValues = [];
+    readonly List<(string Name, string Value, Button Row, SmoothBorder? Shortcut)> ipValues = [];
     readonly DispatcherTimer copyFeedback = new() { Interval = TimeSpan.FromSeconds(1.6) };
     readonly IpLookupSession ipLookup = new();
 
@@ -178,6 +178,7 @@ public partial class Shell
         AddIpRow("AS", result?.Asn, Network, technical: true);
         AddIpRow(Tr("ISP"), result?.Provider, SignalSymbol);
         AddIpRow(Tr("Organization"), result?.Organization, BuildingSymbol);
+        RefreshIpShortcuts();
         FitIpRows();
     }
 
@@ -207,7 +208,6 @@ public partial class Shell
     )
     {
         int index = ipValues.Count;
-        ipValues.Add((label, value ?? ""));
         bool available = !string.IsNullOrEmpty(value);
         var button = Btn(label, () => CopyIp(index));
         button.Style = Theme("Flat");
@@ -220,14 +220,14 @@ public partial class Shell
         icon.Margin =
             symbol == Pin ? BorderMetrics.LeadingNarrowIcon(13) : new Thickness(0, 0, 13, 0);
         row.Children.Add(icon);
+        SmoothBorder? shortcut = null;
         if (available)
         {
-            var shortcut = Chip((index + 1).ToString(), Color("#BCBBC6"), Color("#2B2B30"), 11);
+            shortcut = Chip((index + 1).ToString(), Color("#BCBBC6"), Color("#2B2B30"), 11);
             shortcut.ToolTip = null;
             shortcut.Margin = new Thickness(14, 0, 0, 0);
             DockPanel.SetDock(shortcut, Dock.Right);
             row.Children.Add(shortcut);
-            AutomationProperties.SetAcceleratorKey(button, (index + 1).ToString());
         }
         var text = new TextBlock
         {
@@ -252,33 +252,57 @@ public partial class Shell
             button,
             available ? Tr("Copy ") + label + " " + value : label + Tr(" unavailable")
         );
+        ipValues.Add((label, value ?? "", button, shortcut));
         IpRows.Children.Add(button);
+    }
+
+    void RefreshIpShortcuts()
+    {
+        for (int i = 0; i < ipValues.Count; i++)
+        {
+            var field = ipValues[i];
+            if (field.Shortcut != null)
+                SetIpShortcut(field.Row, field.Shortcut, i + 1, !SidebarHints);
+        }
+    }
+
+    internal static void SetIpShortcut(Button row, FrameworkElement chip, int digit, bool visible)
+    {
+        // Reserve the chip's space so holding Ctrl cannot rewrap a long IP value.
+        chip.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
+        AutomationProperties.SetAcceleratorKey(row, visible ? digit.ToString() : "");
+    }
+
+    internal static int Digit(Key key) =>
+        key switch
+        {
+            >= Key.D0 and <= Key.D9 => key - Key.D0,
+            >= Key.NumPad0 and <= Key.NumPad9 => key - Key.NumPad0,
+            _ => -1,
+        };
+
+    internal bool IsIpShortcut(Key key, ModifierKeys modifiers)
+    {
+        int digit = Digit(key);
+        return digit > 0
+            && digit <= ipValues.Count
+            && modifiers == ModifierKeys.None
+            && !SidebarHints
+            && !Overlay.IsVisible
+            && ShowingIp;
     }
 
     void ToolKey(object sender, KeyEventArgs e)
     {
-        if (
-            Overlay.IsVisible
-            || !ShowingIp
-            || e.IsRepeat
-            || Keyboard.Modifiers != ModifierKeys.None
-        )
-            return;
-        int index = e.Key switch
-        {
-            >= Key.D1 and <= Key.D9 => e.Key - Key.D1,
-            >= Key.NumPad1 and <= Key.NumPad9 => e.Key - Key.NumPad1,
-            _ => -1,
-        };
-        if (index < 0 || index >= ipValues.Count)
+        if (e.Handled || e.IsRepeat || !IsIpShortcut(e.Key, Keyboard.Modifiers))
             return;
         e.Handled = true;
-        CopyIp(index);
+        CopyIp(Digit(e.Key) - 1);
     }
 
     void CopyIp(int index)
     {
-        var (name, value) = ipValues[index];
+        var (name, value, _, _) = ipValues[index];
         if (string.IsNullOrEmpty(value))
             return;
         try

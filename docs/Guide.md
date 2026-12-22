@@ -3,19 +3,29 @@
 
 ## Install, update or remove Happy
 
-Run the Windows x64 installer while signed into your own Windows account. Check the SHA-256 against the release notes. Setup includes Microsoft's .NET 10 Desktop Runtime and may ask for permission to install it. It adds Happy and Happy Emergency Unlock to Start. On a new PC the Home screen opens empty and disconnected.
+Run the Windows x64 installer while signed into your own Windows account. Check the SHA-256 against the release notes. Windows asks for approval to install Happy in `%ProgramFiles%\Happy` and add Happy and Happy Emergency Unlock to Start for all users. Setup includes Microsoft's .NET 10 Desktop Runtime. On a new PC the Home screen opens empty and disconnected.
+
+When upgrading from 1.1, exit the old editor from the tray first. The shared app retires each account’s old desktop files and shortcuts when it runs normally under that account. Existing preferences, encrypted routes, saved rules and recordings stay in the original Windows profile. Applying changes still changes the active policy for the whole PC. Windows also asks for approval on updates.
 
 Choose **Home → Add route**. For a provider subscription, name the route, paste the HTTPS link, select **Load servers**, then choose a server and **Use server**. For a single server, use the clipboard or import a file. The first route becomes the default. [Test your first connection](#first-connection) before relying on it.
 
 In **Settings → Updates**, select **Check now** or choose a schedule for this Windows account. By default Happy checks GitHub shortly after startup and daily while open, including in the tray. GitHub sees the IP used for that request. Choose **Manual only** to disable background checks. A dot beside Settings means a newer stable version is available.
 
-**Download automatically** prepares the installer and waits for you to choose **Install and restart**. **Download and install** also installs when the editor is idle in the tray or when you exit. The editor returns to the tray after a background update. If you chose Exit, it stays closed. A major upgrade such as 1.x to 2.x always requires you to select both download and install. Happy verifies the installer against the SHA-256 published by GitHub before launching it. The installer is unsigned.
+Happy checks that the latest stable release points to a commit on `main`. **Check now** shows **Happy is up to date** until an update is ready to download. Available updates follow your chosen update mode. Installing an update changes the version for everyone on this PC.
+
+If GitHub limits requests, Happy can use the public releases page to confirm that the latest version is the same as yours or older. A newer version still requires verification through GitHub’s API. If the limit prevents verification, Settings shows the local retry time. Happy checks again then in automatic modes. In **Manual only**, select **Check now** at that time.
+
+The clock opens **Update history**. The circular arrows run **Check now**. When a check finds an update, **Download update** replaces the arrows for one hour. After that, check again to download the latest release. A verified download keeps **Install and restart** available.
+
+Use **Download update** above **Home** to jump to Settings and start the download. Once the installer is ready, that button reads **Update**. Selecting it starts installation and restarts the editor.
+
+**Download automatically** prepares the installer and waits for you to choose **Install and restart**. **Download and install** also installs when the editor is idle in the tray or when you exit. The editor returns to the tray after a background update. If you chose Exit, it stays closed. A major upgrade such as 1.x to 2.x always requires you to select both download and install. Happy checks the release again and verifies the installer against the SHA-256 published by GitHub before launching it. If GitHub cannot confirm the release, even a downloaded installer waits for a successful check. The installer is unsigned.
 
 Only the desktop app restarts during an update. The running VPN service, active routes and lockdown stay in place. To update or repair manually, select **Exit Happy** in the tray and run setup. Setup also works while connected. A replacement installer with the same version number requires a manual update.
 
 After an upgrade, **What’s new?** opens the next time you see the editor. It shows one section for each missed version, newest first. Starting in the tray keeps the notes unread. Select **Don’t show again** to stop these popups. Update checks and downloads continue on your chosen schedule.
 
-Open **Settings → Updates → Update history** to read the full history offline from version 1.0.1 onward. Clear **Don’t show again** there to bring back popups for future updates.
+Open **Settings → Updates → Update history** to read the full history offline from version 1.0.1 onward. Use **Previous** and **Next** to browse three releases per page. Each page opens with its newest release expanded. Select a version to read its notes or select the open version to collapse it. Clear **Don’t show again** to bring back popups for future updates.
 
 Before removing Happy, switch off the connection and select **Exit Happy** in the tray. Use **Settings → Apps → Installed apps** in Windows to remove the desktop app. Uninstall keeps encrypted settings and the machine service files. To revoke switch and rule permissions, use **Settings → Windows approval** before uninstalling. Other Windows users may still rely on the service.
 
@@ -30,6 +40,8 @@ To recover, exit Happy from the tray. On the same PC and Windows account, copy t
 ## The editor
 
 Keyboard navigation outlines the focused control. Moving or clicking the mouse, scrolling, and using touch or pen hide the outline. Selections and text cursors stay visible.
+
+Hold **Ctrl** to reveal the sidebar shortcuts. Press **1** for Home, **2** for Routing rules, **3** for Ad blocking or **4** for Connection. From the bottom up, press **0** for Settings, **9** for Logs or **8** for Tools. You can use the number row or the numeric keypad. **Ctrl** + **`** opens the Global default route editor. The update button above Home leaves these assignments unchanged.
 
 With a mouse, trackpad or hovering pen, the item under the pointer highlights immediately, even while scrolling. Each highlight fades over 110 ms when you leave its item, even when you move directly to the next one. Touch taps work without hover. Turn off animation effects in Windows accessibility settings to remove motion from the interface.
 
@@ -57,17 +69,17 @@ Zero means the operation succeeded. Keep the recovery tool and an administrator 
 
 ## Connect or disconnect
 
-The switch in the top right controls the entire PC. Turning it on enables lockdown across restarts. The banner shows **Connected** when the router reports ready. A waiting or stopped tunnel can leave traffic blocked. Switching off restores ordinary Windows networking, including for apps assigned to a VPN.
+The switch in the top right controls the entire PC. Turning it on enables lockdown across restarts. The banner shows **Connected** when the router reports ready, or **Routing on** when the active settings include a Direct default. A waiting or stopped tunnel can leave traffic blocked. Switching off restores ordinary Windows networking, including for apps assigned to a VPN.
 
 **Apply changes** appears when the active router has settings waiting to be applied. A subscription refresh alone leaves the active settings unchanged. Happy waits for the updated router to become ready. If that fails it attempts to restore the previous active settings. Check the banner before retrying.
 
-**Connection → Pause VPNs** keeps lockdown enabled. Only Direct exceptions can connect. Choose **Resume VPNs** to reconnect. If the router itself is down, even Direct rules can be unavailable. Use the independent Emergency Unlock shortcut if needed.
+**Connection → Pause VPNs** keeps lockdown enabled. Direct rules and Direct defaults continue to work. VPN routes stay blocked until you choose **Resume VPNs**. With no VPN profiles there is nothing to pause. If the router itself is down, even Direct rules can be unavailable. Use the independent Emergency Unlock shortcut if needed.
 
 ### Open Happy at sign-in
 
 Under **Settings → Startup**, select **Start Happy in the tray when I sign in**. Click the tray icon or launch Happy from Start to open the window. Clear the checkbox to disable automatic startup. If Windows has disabled Happy under **Settings → Apps → Startup**, enable it there too.
 
-The VPN service runs independently. **On** starts protection at boot, **Pause** keeps only Direct exceptions available, and **Off** stays off. Opening or closing the window leaves that choice unchanged.
+The routing service runs independently. **On** starts protection at boot, **Pause** keeps only Direct traffic available, and **Off** stays off. Opening or closing the window leaves that choice unchanged.
 
 ### Tray and session time
 
@@ -81,7 +93,7 @@ When you reopen Happy, it uses the running service’s start time or the latest 
 
 Use **Settings → Approve this account** to authorize the current Windows administrator account once. The on-demand RouteLock Switch service can turn protection on or off, pause and resume with the last approved settings. The service exits after each request. Only one account can be assigned at a time.
 
-**Settings → Approve rule changes** extends that permission to app, domain, exact host and IP or CIDR rules. Windows asks once during setup, which leaves current routing in place. The saved configuration must match the installed one during setup. With permission enabled, choose **Apply changes** in the top banner after editing rules. New rules can direct traffic through existing routes, Direct or Block. You can also change the default to another approved route or Block. When protection is off, rule edits take effect the next time you turn it on.
+**Settings → Approve rule changes** extends that permission to app, domain, exact host and IP or CIDR rules. Windows asks once during setup, which leaves current routing in place. The saved configuration must match the installed one during setup. With permission enabled, choose **Apply changes** in the top banner after editing rules. New rules can direct traffic through existing routes, Direct or Block. You can also change defaults to approved VPN routes or Block. Applying changed settings that include any Direct default still requires Windows approval. When protection is off, rule edits take effect the next time you turn it on.
 
 The rule worker receives only routing data and revision identifiers over a temporary local pipe. It checks each match, limits destinations to approved routes, Direct and Block, and validates both the active and paused versions before replacing the encrypted settings. Updates are limited to 10,000 rules and 2 MB per request. Applying changes briefly interrupts existing connections. If the router cannot report the new revision, the worker attempts to restore the previous settings. The status check does not verify connectivity to every destination.
 
@@ -103,7 +115,13 @@ A **route** is the named VPN that a rule can use. A **subscription** supplies a 
 
 ### Default route
 
-At the bottom of the sidebar, choose the VPN for apps and sites that match no rule. If that VPN fails, its traffic stays blocked. **Block unmatched traffic** keeps everything without a matching rule offline while protection is active. Explicit rules continue to work. To start protection from Off or run a trial, first choose a default VPN. Saving a default does not change a live session until you apply the settings.
+In **Routing rules**, Global and each Windows account start with a permanent **Default** rule. Select the pencil to edit it. It has no switch or delete action. **Unknown** shares the Global default. The highlighted route on **Home**, **Set default** and the selector at the bottom of the sidebar all refer to the same Global rule. Your existing default stays in place after upgrading.
+
+Accounts start with **Use Global**. Choose a VPN, **Direct** or **Block unmatched traffic** for an account to override it. Choosing the same VPN as Global explicitly keeps that VPN even when Global changes. Select **Use Global** again and **Save default** to follow future changes. Use **Apply changes** to update a live session.
+
+On a new PC Happy starts off with **Block** saved. While off, Windows handles traffic normally and Happy applies no rules. To run Happy without a VPN, choose **Direct** for Global or one account, save and turn Happy on. Direct uses your regular internet connection. Sites can see your public IP address. Global Direct also covers unmatched traffic when Windows cannot identify its owner. To restrict Direct to one account, keep Global on Block and set that account’s default to Direct.
+
+Explicit rules take priority over defaults. If the chosen VPN fails, its traffic stays blocked. **Block unmatched traffic** keeps unmatched connections using that default offline while protection is active. To start from Off or run a trial, choose a VPN or Direct for at least one default. Adding a first VPN preserves an explicit Direct default.
 
 ## Logs
 
@@ -118,7 +136,8 @@ Happy checks the replacement and tries to restore the previous router if startup
 - On processes and connections, **Route** shows the decision when the connection opened. **Direct** bypasses the VPN. **Block** means the router rejected the connection. A decision alone cannot confirm delivery or the public IP seen by a site.
 - Expand an app, then a **Process** row. Each group heading shows the recorded route once for all connections below it, newest first. Direct and Block come first, followed by specific VPNs and the default. Select a group heading to collapse it. Its count keeps updating.
 - Open **Process details** to see the executable path, process ID and any recorded parent. This section starts collapsed. If paths differ across connections, Happy shows the differences beside the affected connections when you open the section.
-- Rules apply to executables across process IDs. A matching domain, host or IP rule can take priority. Select its badge on the connection row to edit the rule or open the list that supplied it.
+- Expand **Global** for shared installations. **Unknown** inside Global holds portable apps and paths Happy cannot classify. Each account has a separate section for apps installed in its Windows profile. Folding a section leaves the timeline unchanged.
+- A shared app appears once. Its **App route** is the Global rule or default. An account override appears on a separate clickable line when that account has connections on the displayed pages. **Default (Studio)** on that line means the account has its own fallback VPN. Selecting the badge starts an app rule for that account. Process details show the Windows account when available. Destination rules still take priority. Select a rule badge to edit it or open the list that supplied it.
 - **Current rule** means the rule matches the destination now, but Happy cannot confirm it determined the recorded route. This can happen after a settings change, even if both routes say **Direct**.
 - Repeated connections to the same destination and port share one row when the process, protocol, route and rule details match. The row shows the count and the first and last times in the current selection. Hover over the count for up to 12 exact timestamps. The timeline and saved files keep each event separately.
 - Each process starts with its 12 most recent matching rows. **Show older connections** adds up to 24 more. The process and app badges summarize the displayed pages. Collapse a process to reset its page. Search includes older connections in the current selection.
@@ -132,6 +151,10 @@ The marker follows the latest activity. The table shows decisions from the two m
 The graph’s height counts distinct identified applications in that two-minute window. Multiple processes of the same executable count once. The fill shows the share of connections by route. Blue is Direct, red is Block and gray covers the rest. If one app makes 10 of 100 connections through Direct, blue fills 10% of the height. Search filters the table independently. Gaps indicate periods without a recording.
 
 Applying changed rules while recording starts a fresh set of rows. Hover over the dashed line to see the application time. Select an earlier point to inspect the previous decisions. Saving an edit alone leaves the recording intact.
+
+An up arrow marks a completed Happy update. Hover over it to see the previous and installed versions and the local time. If the build changed within the same version, the label shows that version once. The graph and live rows continue across the marker.
+
+Each Windows account picks up the latest update when Happy next starts, within its recording retention period. Manual recording skips these background markers.
 
 - Click or drag to inspect a time. Hold the left button and scroll to move the marker with the time under the pointer. Release the button to keep the time fixed while scrolling. **Go to latest** returns to the moving clock.
 - To inspect a period, click the first time, then drag to another time and hold **Shift**. The first marker returns to its original position. Release the mouse before **Shift** to keep both markers. Release **Shift** first to keep only the moving marker. Click the graph again to select a single time.
@@ -161,7 +184,9 @@ In **Settings → Logs**, choose how long to **Keep recordings**. The default is
 
 **Open folder** opens `%LOCALAPPDATA%\RouteLock\Logs` in File Explorer. If Explorer cannot start, copy the path shown in Happy. Each local hour has a plain-text JSON Lines file, for example `2026\12\21\04.jsonl`. Each line contains a connection decision or a rule application with a timestamp and UTC offset. You can open older files separately.
 
-The router operates across the PC. Recordings can include other users’ executable paths, process IDs, destinations, routes and connection times. Treat these files as private. Local processes running as the Windows account that enabled the observer can read the same stream.
+Happy saves update markers beside that hour’s recording, for example in `04.updates.jsonl`. The same retention and deletion settings apply.
+
+The router operates across the PC. Recordings can include other users’ executable paths, Windows account identifiers (SIDs), process IDs, destinations, routes and connection times. Treat these files as private. Local processes running as the Windows account that enabled the observer can read the same stream.
 
 **Delete recordings** asks for confirmation before removing saved files, including protected history. The current view stays open. Pause recording first if you also want to stop new files appearing.
 
@@ -171,7 +196,7 @@ The router operates across the PC. Recordings can include other users’ executa
 
 - **My IP** shows your public address and connection details after a check. Hover over a row to see its label.
 - **Check IP and location** or **Refresh** sends one HTTPS lookup to [ipwho.is](https://ipwhois.io/documentation) using current network settings. That service sees the public address used to reach it. Different destinations can use different routes. Happy does not send the local address, route names or rules. Location and coordinates are estimates. Results can include IPv4 or IPv6, time zone, AS number, ISP and organization.
-- Click a row or press **1–7** to copy its value to the Windows clipboard. Copied values can remain in clipboard history.
+- Click a row or press **1–7** without Ctrl to copy its value to the Windows clipboard. Hold Ctrl to switch to sidebar shortcuts. The copy hints return when you release Ctrl. Copied values can remain in clipboard history.
 - Happy keeps the last successful check in memory for **15 minutes**, even if you switch tabs. **Refresh** checks again immediately. Reopening the tool and reaching the time limit send no requests. Happy clears the result when you close the editor, change servers or the default route, resume Windows, or when it detects a network, protection or active routing change.
 - **Website check** tests a domain or URL through a selected VPN route. Press **Enter** or choose **Test website** to send an HTTPS request to the host on port 443. It omits the pasted path, cookies, query and fragment, and stops at the first response. An HTTP status means the server answered, even when access was denied. The elapsed time includes starting the test engine and negotiating the connection. Apply pending changes before testing a connected VLESS route. Disconnect Happy before testing a WireGuard route.
 
@@ -203,7 +228,11 @@ The ID is reused on manual and scheduled refreshes for each approved route. To w
 
 **Routing rules → Add rule** accepts an executable, domain, IP or CIDR range. **Import list** takes one match per line using the same type and route. Choose a VPN route, Direct or Block. Direct uses the ordinary internet connection and exposes that public IP. Select a full executable path for a direct app rule. An app name alone is available for VPN and block rules.
 
-Specific destinations take precedence over app rules. **Exact host** matches a single hostname. **Domain** matches that domain and all its subdomains, at any depth. An exact host takes priority over a broader domain rule. The longest domain suffix or network prefix wins. Full paths take precedence over executable names. The default handles everything else. Removing a route changes its rules to Block and blocks unmatched traffic if it was the default. There is no automatic failover to a different route.
+**Rule scope** starts at **Global**. Choose a Windows account to add an override. For example, add a Global rule for a shared browser, then add the same path under Alice with a different route. Bob keeps the Global route. You can also scope domain, host, network and imported rules. Subscriptions are shared. Automatic route switches apply within their account. A custom group’s switch covers every member, even when the group spans scopes. Unknown shares Global’s switches.
+
+Happy checks the account’s destination rules, Global destinations, the account’s app rules and Global apps, in that order. Within each scope, **Exact host** wins over domain suffixes. The longest domain suffix or network prefix wins. Full paths take precedence over executable names. Unmatched traffic uses the account’s default, which normally follows Global. If Windows cannot identify the process account, only Global rules and the Global default apply. Removing a VPN changes every rule that selected it to Block, including account defaults. There is no automatic failover to a different route.
+
+When a connected older router needs an upgrade, **Apply changes** takes you to **Logs**. Choose **Update router** and approve the Windows prompt. The connection may pause briefly. Your saved edits stay pending until you choose **Apply changes** again.
 
 For example, choose a default VPN, route `example.org` through a second route, and use Direct for a single local app. A more specific rule for `private.example.org` can use a third route. These examples are illustrative. New installations contain no routes or exceptions.
 
@@ -257,7 +286,9 @@ One path covers all processes using that executable. **Related files** suggests 
 
 **Advanced · .exe** lets you browse for one or several files or type a path. If an app moves to a versioned folder after an update, edit its rule and replace the old path. A moved executable will follow the other matching rules or the default until you update it.
 
-The picker looks locally at accessible running programs in this Windows session, shortcuts, app registrations, package manifests and saved app paths. It only lists apps that resolve to executable files. URL shortcuts, protected processes and some launcher-based games may be missing. Discovery runs in memory. Only the matches you save become part of your policy.
+**All scopes** filters the app list by installation location. Choose **Global** to include shared and unknown locations, **Unknown** to narrow the list, or an account for that profile’s apps. This filter leaves the **Rule scope** unchanged. Happy uses the account that runs the process for routing.
+
+The picker uses accessible processes, shortcuts, app registrations, package manifests and saved paths. Other profiles can restrict access. Restart Happy to refresh the Windows profile list. URL shortcuts, protected processes and some launcher-based games may be missing. Discovery runs in memory. Only the matches you save become part of your policy.
 
 ## Browser connectivity
 

@@ -3,13 +3,126 @@ using System.Net.Sockets;
 namespace Happy.Tests;
 
 /// <summary>Exercises the real routing engine against local stand-ins for each outbound.</summary>
-internal sealed class LoopbackProbe(
-    int port,
-    NetworkCredential auth,
-    Dictionary<string, TcpListener> destinations
-)
+internal sealed class LoopbackProbe(int port, NetworkCredential auth, string phase, Policy policy)
+    : IDisposable
 {
+    readonly Dictionary<string, TcpListener> destinations = [];
+    Process? engine;
+    internal int Count { get; private set; }
+
+    internal async Task Start(JsonObject config)
+    {
+        // Replace every outbound, including Direct, before starting the router.
+        foreach (var outbound in config["outbounds"]!.AsArray())
+        {
+            var item = outbound!.AsObject();
+            var tag = item["tag"]!.GetValue<string>();
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            destinations.Add(tag, listener);
+            listener.Start();
+            item.Clear();
+            item["type"] = "http";
+            item["tag"] = tag;
+            item["server"] = "127.0.0.1";
+            item["server_port"] = ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+        engine = await StartEngine(config);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (engine != null)
+            {
+                var running = engine;
+                engine = null;
+                StopEngine(running);
+            }
+        }
+        finally
+        {
+            foreach (var listener in destinations.Values)
+                listener.Stop();
+        }
+    }
+
+    static void StopEngine(Process process)
+    {
+        using (process)
+        {
+            if (!process.HasExited)
+                process.Kill();
+            if (!process.WaitForExit(3000))
+                throw new TimeoutException("Loopback router failed to exit.");
+        }
+    }
+
+    // Connecting before Windows binds the listener can stall for seconds.
+    // Wait for the pinned router to finish starting all inbounds, including DNS.
+    internal static async Task<Process> StartEngine(JsonObject config)
+    {
+        config["log"]!["level"] = "info";
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = Engine.Run(config.ToJsonString(), false);
+        void Read(object sender, DataReceivedEventArgs e)
+        {
+            if (e.Data?.Contains("sing-box started", StringComparison.Ordinal) == true)
+                ready.TrySetResult();
+        }
+        try
+        {
+            engine.Exited += (_, _) =>
+                ready.TrySetException(
+                    new InvalidOperationException("Router exited during startup.")
+                );
+            engine.EnableRaisingEvents = true;
+            engine.OutputDataReceived += Read;
+            engine.ErrorDataReceived += Read;
+            engine.BeginOutputReadLine();
+            engine.BeginErrorReadLine();
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            return engine;
+        }
+        catch (Exception startup)
+        {
+            ready.TrySetCanceled();
+            try
+            {
+                StopEngine(engine);
+            }
+            catch (Exception cleanup)
+            {
+                throw new AggregateException(startup, cleanup);
+            }
+            throw;
+        }
+    }
+
     public async Task Check(string address, string originalHost, string expected)
+    {
+        try
+        {
+            await Tunnel(address, originalHost, expected);
+            if (engine!.HasExited)
+                throw new InvalidOperationException("Engine exited during the probe.");
+            if (destinations.Values.Any(listener => listener.Pending()))
+                throw new InvalidOperationException("Unexpected outbound connection.");
+            Count++;
+        }
+        catch (Exception error)
+        {
+            var other = destinations.FirstOrDefault(pair => pair.Value.Pending()).Key;
+            var actual = other == null ? "" : $", reached {policy.Label(other)}";
+            var target = address == originalHost ? address : $"{originalHost} ({address})";
+            throw new InvalidOperationException(
+                $"Loopback {phase}: {target} expected {policy.Label(expected)}{actual}.",
+                error
+            );
+        }
+    }
+
+    async Task Tunnel(string address, string originalHost, string expected)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var token = deadline.Token;
@@ -95,7 +208,11 @@ internal sealed class LoopbackProbe(
             throw new InvalidDataException("SOCKS5 authentication failed.");
 
         byte[] target = IPAddress.TryParse(address, out var ip)
-            ? [(byte)(ip.AddressFamily == AddressFamily.InterNetwork ? 1 : 4), .. ip.GetAddressBytes()]
+            ?
+            [
+                (byte)(ip.AddressFamily == AddressFamily.InterNetwork ? 1 : 4),
+                .. ip.GetAddressBytes(),
+            ]
             : [3, (byte)address.Length, .. Encoding.ASCII.GetBytes(address)];
         byte[] request = [5, 1, 0, .. target, 0x01, 0xbb]; // CONNECT, port 443
         await stream.WriteAsync(request, token);
@@ -111,7 +228,9 @@ internal sealed class LoopbackProbe(
         await stream.ReadExactlyAsync(reply.AsMemory(received), token);
         bool rejected = blocked && reply[1] is 1 or 2 or 5;
         if (reply is not [5, _, 0, 1 or 4, ..] || (reply[1] != 0 && !rejected))
-            throw new InvalidDataException($"Unexpected SOCKS5 reply: {Convert.ToHexString(reply)}");
+            throw new InvalidDataException(
+                $"Unexpected SOCKS5 reply: {Convert.ToHexString(reply)}"
+            );
         if (reply[3] == 4)
             await stream.ReadExactlyAsync(new byte[12], token);
         if (blocked && await Read() != 0)

@@ -11,7 +11,7 @@ namespace Happy.Tests;
 
 internal static partial class Tests
 {
-    static void CheckCountryFlags()
+    static void CheckCountryFlags(HwndSource source, ResourceDictionary theme)
     {
         var label = new TextBlock { FontSize = 14 };
         var name = "🇳🇱 Амстердам · 🇺🇸🇷🇺 Россия 🇳🇱";
@@ -50,23 +50,15 @@ internal static partial class Tests
         );
         CountryFlags.SetText(label, "⚡ Fast");
         Expect(label.Inlines.OfType<InlineUIContainer>().Count() == 1, "standalone speed marker");
-        CountryFlags.SetText(label, "🇦🇺 Sydney");
         CountryFlags.SetText(label, "US NL RU IN IT");
         Expect(
             label.Text == "US NL RU IN IT" && !label.Inlines.OfType<InlineUIContainer>().Any(),
             "recycling keeps literal letters intact"
         );
-        var theme = new ResourceDictionary
-        {
-            Source = new Uri("/Happy;component/Dark.xaml", UriKind.Relative),
-        };
         var picker = (DockPanel)((DataTemplate)theme["ServerName"]).LoadContent();
         var row = (TextBlock)picker.Children[1];
         var latency = (TextBlock)picker.Children[0];
         var server = new Node { Name = "🇷🇺 Москва" };
-        using var source = new HwndSource(
-            new HwndSourceParameters("Server picker test", 320, 40) { WindowStyle = 0 }
-        );
         source.RootVisual = picker;
         var choice = new Shell.ServerRow(server);
         picker.DataContext = choice;

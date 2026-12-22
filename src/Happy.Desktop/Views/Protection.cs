@@ -59,12 +59,7 @@ public partial class Shell
         }
         if (action == "on")
         {
-            if (policy.Profiles.Count == 0)
-            {
-                ChooseSource();
-                return;
-            }
-            if (!policy.Profiles.ContainsKey(policy.DefaultRoute))
+            if (!policy.CanStartRouting)
             {
                 ShowPage(ProfilesTab);
                 Say(Tr("Choose a default route before connecting."), true);
@@ -249,6 +244,7 @@ public partial class Shell
         bool checking = applying?.Checking == true;
         bool bannerPaused = !checking && (applying?.Paused ?? paused);
         bool bannerReady = !checking && (ready || (updating && !bannerPaused));
+        bool directDefault = !pending && !updating && policy.HasDirectDefault;
         Banner(bannerReady, idle, trial, bannerPaused, updating);
         StateTitle.Text =
             idle ? Tr("Disconnected")
@@ -256,6 +252,7 @@ public partial class Shell
             : trial
                 ? (Ru ? $"Тест · осталось {s.Seconds} с" : $"Temporary test · {s.Seconds}s left")
             : bannerPaused ? Tr("VPNs paused")
+            : bannerReady && directDefault ? Tr("Routing on")
             : bannerReady ? Tr("Connected")
             : s.Mode is "ON" or "SEALED" ? Tr("Lockdown on")
             : s.Mode == "ERROR" ? Tr("Service error")
@@ -264,10 +261,14 @@ public partial class Shell
             !running || updating || trial ? ""
             : upgrade ? Tr("DNS update available.")
             : pending ? Tr("Changes pending")
+            : directDefault && ready && policy.Profiles.Count == 0 ? Tr("No VPN routes")
+            : directDefault && ready && policy.DefaultRoute == "Direct"
+                ? Tr("Global default · Direct")
+            : directDefault && ready ? Tr("Account default · Direct")
             : "";
         StateDetail.Visibility =
             StateDetail.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        RefreshSession(bannerMode, ready && !checking, paused && !checking);
+        RefreshSession(bannerMode, ready && !checking, paused && !checking, directDefault);
         DefaultButton.IsEnabled = !busy;
         ObservePingConnection(s.Mode, s.State, s.Rev);
         TrackConnection(s.Mode, s.State, s.Rev);
@@ -288,7 +289,7 @@ public partial class Shell
         Pause.Visibility = bannerMode == "ON" ? Visibility.Visible : Visibility.Collapsed;
         Setup.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
         Setup.IsEnabled = !busy && idle;
-        Start.IsEnabled = !busy && idle && policy.Profiles.ContainsKey(policy.DefaultRoute);
+        Start.IsEnabled = !busy && idle && policy.CanStartRouting;
         Keep.IsEnabled = !busy && trial && !pending && s.State == "READY";
         LogUpdateRouter.IsEnabled = !busy && s.Mode == "ON" && s.State is "READY" or "DIRECT";
         dnsUpgrade = upgrade;
@@ -296,7 +297,8 @@ public partial class Shell
         Apply.Visibility = applicable ? Visibility.Visible : Visibility.Collapsed;
         Apply.IsEnabled = !busy && applicable;
         Apply.Content = upgrade ? Tr("Apply DNS update") : Tr("Apply changes");
-        Pause.IsEnabled = !busy && !updating && stable && !pending;
+        Pause.IsEnabled =
+            !busy && !updating && stable && !pending && (paused || policy.Profiles.Count > 0);
         Pause.Content = s.State == "DIRECT" ? Tr("Resume VPNs") : Tr("Pause VPNs");
         Unlock.IsEnabled = !idle && !busy && File.Exists(Path.Combine(Machine.Root, "Guard.exe"));
     }
@@ -334,9 +336,10 @@ public partial class Shell
                 Say(
                     action switch
                     {
+                        "on" when policy.HasDirectDefault => Tr("Routing on"),
                         "on" => Tr("Connected."),
                         "off" => Tr("Happy is off. Ordinary Windows networking is available."),
-                        "pause" => Tr("VPNs paused. Only Direct exceptions can connect."),
+                        "pause" => Tr("VPNs paused. Only Direct traffic can connect."),
                         _ => Tr("VPN routing resumed."),
                     }
                 );
@@ -521,6 +524,12 @@ public partial class Shell
 
     async void ApplyChanges(object sender, RoutedEventArgs e)
     {
+        if (Machine.NeedsScopedRouterUpdate(policy))
+        {
+            ShowPage(LogsTab);
+            ShowLogState();
+            return;
+        }
         if (dnsUpgrade)
         {
             if (

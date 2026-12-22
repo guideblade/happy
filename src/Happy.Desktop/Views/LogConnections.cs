@@ -72,10 +72,7 @@ public partial class Shell
         }
     }
 
-    const double LogSectionInset = BorderMetrics.DetailInset + 12;
-    const double LogConnectionInset = LogSectionInset + 20;
-
-    LogSection NewLogSection(LogSectionKey key, bool? expanded = null)
+    LogSection NewLogSection(LogSectionKey key, int depth, bool? expanded = null)
     {
         bool route = key.Via != null;
         var label = SectionLabel(key);
@@ -83,7 +80,12 @@ public partial class Shell
         {
             Style = Theme("BareButton"),
             ClickMode = ClickMode.Press,
-            Padding = new Thickness(LogSectionInset, 9, BorderMetrics.RuleInset, 9),
+            Padding = new Thickness(
+                BorderMetrics.InlineInset(depth),
+                9,
+                BorderMetrics.TableInset,
+                9
+            ),
         };
         var section = new LogSection { Toggle = toggle };
         var frame = new Border
@@ -94,7 +96,7 @@ public partial class Shell
             Child = toggle,
         };
         Hover.SetKind(frame, HoverKind.Row);
-        var arrow = Glyph(ClosedSymbol, 10, Paint("Muted"));
+        var arrow = Glyph(ClosedSymbol, BorderMetrics.DisclosureSize, Paint("Muted"));
         var rotation = new RotateTransform();
         arrow.RenderTransformOrigin = new Point(.5, .5);
         arrow.RenderTransform = rotation;
@@ -115,7 +117,7 @@ public partial class Shell
         section.Panel.Children.Add(section.Body);
         void Show(bool open)
         {
-            arrow.Margin = open ? new Thickness(0, 0, 10, 0) : BorderMetrics.LeadingNarrowIcon(10);
+            arrow.Margin = BorderMetrics.DisclosureMargin(open);
             AutomationProperties.SetName(toggle, (open ? Tr("Collapse ") : Tr("Expand ")) + label);
             Motion.Disclose(section.Body, open, rotation);
         }
@@ -144,16 +146,18 @@ public partial class Shell
         // Keep surviving disclosure buttons attached during live updates, so
         // their focus and the user's choice of open groups survive each poll.
         var children = row.Panel.Children;
+        int sectionDepth = row.Depth + 1;
         int next = 1;
         var used = new HashSet<LogSectionKey>();
         LogSection Add(LogSectionKey key, string note, Action<StackPanel> populate)
         {
             used.Add(key);
             if (!row.Sections.TryGetValue(key, out var section))
-                row.Sections.Add(key, section = NewLogSection(key));
+                row.Sections.Add(key, section = NewLogSection(key, sectionDepth));
             else if (section.Russian != Ru)
                 row.Sections[key] = section = NewLogSection(
                     key,
+                    sectionDepth,
                     section.Body.Visibility == Visibility.Visible
                 );
             if (next >= children.Count || children[next] != section.Panel)
@@ -166,7 +170,10 @@ public partial class Shell
             return section;
         }
 
+        int detailDepth = sectionDepth + 1;
+        double inset = BorderMetrics.InlineInset(detailDepth);
         var app = page[0].App;
+        bool sharedOwner = page.All(batch => batch.App.UserSid == app.UserSid);
         string router = page[0].Latest.EnginePath;
         bool sharedRouter = page.All(e =>
             StringComparer.OrdinalIgnoreCase.Equals(router, e.Latest.EnginePath)
@@ -195,12 +202,21 @@ public partial class Shell
                     }
                 );
                 body.Children.Add(
-                    LogPath(app.Pid == null ? Tr("Application") : Tr("Process"), app.Path, app.Pid)
+                    LogPath(
+                        inset,
+                        app.Pid == null ? Tr("Application") : Tr("Process"),
+                        app.Path,
+                        app.Pid
+                    )
                 );
+                if (sharedOwner && app.UserSid != null)
+                    body.Children.Add(LogAccountDetail(inset, app.UserSid));
                 if (sharedRouter && !same && router.Length > 0)
-                    body.Children.Add(LogPath(Tr("Router process"), router, null));
+                    body.Children.Add(LogPath(inset, Tr("Router process"), router, null));
                 if (sharedParent && (app.ParentPath != null || app.ParentPid != null))
-                    body.Children.Add(LogPath(Tr("Parent process"), app.ParentPath, app.ParentPid));
+                    body.Children.Add(
+                        LogPath(inset, Tr("Parent process"), app.ParentPath, app.ParentPid)
+                    );
             });
         }
 
@@ -227,17 +243,19 @@ public partial class Shell
                 foreach (var batch in group)
                 {
                     if (index >= items.Count || ((ConnectionRow)items[index]).Batch != batch)
-                        items.Insert(index, LogConnection(batch));
+                        items.Insert(index, LogConnection(batch, detailDepth));
                     index++;
                     var entry = batch.Latest;
-                    // A different router or parent path belongs only to this
-                    // connection, but still follows the process details toggle.
+                    // The path-only bucket can include several Windows accounts.
+                    // Keep differing evidence next to its own connection.
                     if (info == null)
                         continue;
+                    if (!sharedOwner && entry.App.UserSid is { } sid)
+                        items.Insert(index++, LogAccountDetail(inset, sid, info));
                     if (!sharedRouter && entry.EnginePath.Length > 0)
                         items.Insert(
                             index++,
-                            LogPath(Tr("Router process"), entry.EnginePath, null, info)
+                            LogPath(inset, Tr("Router process"), entry.EnginePath, null, info)
                         );
                     if (
                         !sharedParent
@@ -246,6 +264,7 @@ public partial class Shell
                         items.Insert(
                             index++,
                             LogPath(
+                                inset,
                                 Tr("Parent process"),
                                 entry.App.ParentPath,
                                 entry.App.ParentPid,
@@ -263,7 +282,22 @@ public partial class Shell
             row.Sections.Remove(key);
     }
 
-    FrameworkElement LogPath(string caption, string? path, int? pid, LogSection? info = null)
+    static string LogAccount(string? sid) => sid == null ? "" : ScopeLabel(RuleScopeFor(sid));
+
+    FrameworkElement LogAccountDetail(double inset, string sid, LogSection? info = null)
+    {
+        var account = LogText(LogAccount(sid), wrap: true);
+        if (account.Text == sid)
+            account.FontFamily = AppFonts.Technical;
+        return LogDetail(inset, Tr("Windows account"), account, info);
+    }
+
+    FrameworkElement LogDetail(
+        double inset,
+        string caption,
+        FrameworkElement value,
+        LogSection? info
+    )
     {
         var label = new TextBlock
         {
@@ -273,6 +307,27 @@ public partial class Shell
             Width = 146,
             Margin = new Thickness(0, 2, BorderMetrics.RelatedGap, 0),
         };
+        var row = new DockPanel
+        {
+            Margin = new Thickness(inset, 0, BorderMetrics.TableInset, BorderMetrics.RelatedGap),
+            Children = { label, value },
+        };
+        if (info != null)
+            row.SetBinding(
+                VisibilityProperty,
+                new Binding(nameof(Visibility)) { Source = info.Body }
+            );
+        return row;
+    }
+
+    FrameworkElement LogPath(
+        double inset,
+        string caption,
+        string? path,
+        int? pid,
+        LogSection? info = null
+    )
+    {
         var data = new StackPanel();
         var heading = new WrapPanel();
         if (!string.IsNullOrEmpty(path))
@@ -290,22 +345,7 @@ public partial class Shell
             location.FontFamily = AppFonts.Technical;
             data.Children.Add(location);
         }
-        var row = new DockPanel
-        {
-            Margin = new Thickness(
-                LogConnectionInset,
-                0,
-                BorderMetrics.RuleInset,
-                BorderMetrics.RelatedGap
-            ),
-            Children = { label, data },
-        };
-        if (info != null)
-            row.SetBinding(
-                VisibilityProperty,
-                new Binding(nameof(Visibility)) { Source = info.Body }
-            );
-        return row;
+        return LogDetail(inset, caption, data, info);
     }
 
     FrameworkElement LogStamp(LogBatch batch)
@@ -360,7 +400,7 @@ public partial class Shell
         public LogBatch Batch => batch;
     }
 
-    Border LogConnection(LogBatch batch)
+    Border LogConnection(LogBatch batch, int depth)
     {
         var entry = batch.Latest;
         var cells = LogRow.Columns();
@@ -368,7 +408,8 @@ public partial class Shell
         destination.FontFamily = AppFonts.Technical;
         destination.FontWeight = FontWeights.SemiBold;
         var stamp = LogStamp(batch);
-        destination.Margin = new Thickness(LogConnectionInset - BorderMetrics.RuleInset, 0, 10, 0);
+        double offset = BorderMetrics.NestedOffset(depth);
+        destination.Margin = new Thickness(offset, 0, 10, 0);
         destination.VerticalAlignment = VerticalAlignment.Center;
         var rule = ConnectionRule(entry);
         if (rule == null)
@@ -389,7 +430,7 @@ public partial class Shell
         void Note(string text, string color = "Muted")
         {
             var note = LogText(text, color, true);
-            note.Margin = new Thickness(LogConnectionInset - BorderMetrics.RuleInset, 4, 0, 0);
+            note.Margin = new Thickness(offset, 4, 0, 0);
             body.Children.Add(note);
         }
         if (entry.Protected)
@@ -414,7 +455,7 @@ public partial class Shell
             BorderBrush = Paint("Line"),
             BorderThickness = BorderMetrics.Top,
             Background = Paint("Field"),
-            Padding = new Thickness(BorderMetrics.RuleInset, 9, BorderMetrics.RuleInset, 9),
+            Padding = new Thickness(BorderMetrics.TableInset, 9, BorderMetrics.TableInset, 9),
             Child = body,
         };
     }

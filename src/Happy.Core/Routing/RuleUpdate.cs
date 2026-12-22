@@ -10,7 +10,9 @@ internal record RuleUpdate(
     string Previous,
     string Revision,
     string DefaultRoute,
-    Rule[] Rules
+    Rule[] Rules,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        Dictionary<string, string>? UserDefaults = null
 )
 {
     internal const int Limit = 2 * 1024 * 1024;
@@ -56,7 +58,11 @@ internal record RuleUpdate(
                 && Hex(req.Revision, 16)
         );
         Require(req.Operation == "stage" ? req.Previous == "" : Hex(req.Previous, 16));
-        Require(req.Rules != null && req.Rules.Length <= 10000);
+        Require(
+            req.Rules != null
+                && req.Rules.Length <= 10000
+                && req.UserDefaults is not { Count: > 10000 }
+        );
         return req;
     }
 
@@ -67,7 +73,8 @@ internal record RuleUpdate(
         IEnumerable<Rule> ordered,
         string fallback,
         HashSet<string> wireguard,
-        HashSet<string> blocked
+        HashSet<string> blocked,
+        IReadOnlyDictionary<string, string>? userDefaults
     )
     {
         void Add(JsonObject r, string via)
@@ -99,8 +106,18 @@ internal record RuleUpdate(
                 "IP / CIDR" => "ip_cidr",
                 _ => throw new InvalidDataException(),
             };
-            Add(new JsonObject { [field] = r.Match }, r.Via);
+            var condition = new JsonObject { [field] = r.Match };
+            if (r.UserSid != null)
+                condition["user"] = r.UserSid;
+            Add(condition, r.Via);
         }
+        // A SID alone catches only otherwise unmatched traffic. Leave the
+        // unconditional route last for other users and unresolved owners.
+        if (userDefaults != null)
+            foreach (
+                var (sid, via) in userDefaults.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            )
+                Add(new JsonObject { ["user"] = sid }, via);
         Add(new(), fallback);
     }
 
@@ -125,7 +142,16 @@ internal record RuleUpdate(
             Require(ProfileId(tag) && profiles.Add(tag));
             wg.Add(tag);
         }
+        // Existing delegated permissions cover approved VPN and Block defaults.
+        // A Direct default always goes through the elevated full configuration.
         Require(DefaultRoute == "Block" || profiles.Contains(DefaultRoute));
+        if (UserDefaults != null)
+            foreach (var (sid, via) in UserDefaults)
+                Require(
+                    sid.Length <= 68
+                        && Rule.ValidAccount(sid)
+                        && (via == "Block" || profiles.Contains(via))
+                );
         var clean = new List<Rule>();
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in Rules)
@@ -155,10 +181,10 @@ internal record RuleUpdate(
                 );
             }
             var r = item.Clean();
-            Require(keys.Add(r.Type + ":" + r.Match));
+            Require(keys.Add(r.Key()));
             clean.Add(r);
         }
-        var sorted = clean.OrderByDescending(r => r.Rank).ToArray();
+        var sorted = clean.OrderByDescending(r => r.Priority).ToArray();
         string Replace(JsonObject router, bool pause)
         {
             var rules = router["route"]!["rules"]!.AsArray();
@@ -178,7 +204,7 @@ internal record RuleUpdate(
             );
             while (rules.Count > cut + 3)
                 rules.RemoveAt(rules.Count - 1);
-            Append(rules, sorted, DefaultRoute, wg, pause ? profiles : []);
+            Append(rules, sorted, DefaultRoute, wg, pause ? profiles : [], UserDefaults);
             return router.ToJsonString();
         }
         return string.Join('\n', Revision, Replace(active, false), Replace(paused, true), parts[3]);

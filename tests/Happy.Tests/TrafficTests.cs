@@ -9,6 +9,8 @@ internal static partial class Tests
         const string editor = @"C:\Apps\editor.exe",
             browser = @"C:\Tools\browser.exe";
         const string other = @"C:\Tools\other.exe";
+        const string alice = "S-1-5-21-1-2-3-1001",
+            bob = "S-1-12-1-1-2-3-1002";
         var policy = new Policy();
         var normal = policy.Put(null, "Default", endpoint);
         var personal = policy.Put(null, "Personal", endpoint);
@@ -16,6 +18,7 @@ internal static partial class Tests
         policy.Rules =
         [
             new("App", editor, personal),
+            new("App", editor, "Direct", alice),
             new("App", browser, office),
             new("App", SampleApplication, "Direct"),
             new("Domain", "internal.test", office),
@@ -54,11 +57,14 @@ internal static partial class Tests
             string domain = "",
             bool paused = false,
             TrafficOwners? owners = null,
-            string? revision = null
+            string? revision = null,
+            string? sid = null
         )
         {
             string line =
                 $"{TrafficMonitor.GetTickCount64()}\tudp\t10.0.0.1:50000\t203.0.113.7:443\t{domain}\t{path}\t{via}\t{(fallback ? 1 : 0)}";
+            if (sid != null)
+                line += "\t" + sid;
             return TrafficMonitor.Decode(
                 line,
                 owners ?? noOwner,
@@ -88,6 +94,28 @@ internal static partial class Tests
             );
         }
         var unmatched = Read(other, normal, true);
+        var closed = Read(editor, "Direct", sid: alice);
+        Expect(
+            closed.App is { Pid: null, UserSid: alice }
+                && closed.Expected?.Match?.UserSid == alice
+                && closed.Issue == TrafficIssue.None,
+            "router account retains a short-lived process's scoped route without inventing a PID"
+        );
+        Expect(
+            Read("", normal, true, sid: alice).App.UserSid == null
+                && Read(editor, personal, owners: helper, sid: alice).App.UserSid == null
+                && Read("Helper.exe", normal, true, owners: helper, sid: bob).App.UserSid == bob,
+            "an owner hint requires a matching nonempty executable"
+        );
+        var verified = new TrafficOwners(
+            (_, _, _) => [1, 0, 0, 0, 10, 0, 0, 1, 0xc3, 0x50, 0, 0, 7, 0, 0, 0],
+            _ => new(editor, now.AddMinutes(-1), 0, bob)
+        );
+        Expect(
+            Read(editor, personal, owners: verified, sid: alice)
+                is { App.UserSid: bob, Issue: TrafficIssue.None },
+            "a router hint cannot replace a verified socket owner's account"
+        );
         Expect(
             unmatched is { Issue: TrafficIssue.None, Fallback: true, Expected.Match: null }
                 && unmatched.Expected.Via == normal,
@@ -203,6 +231,8 @@ internal static partial class Tests
             string invalid in new[]
             {
                 "partial",
+                $"{TrafficMonitor.GetTickCount64()}\tudp\t10.0.0.1:50000\t203.0.113.7:443\t\t{editor}\tDirect\t0\t{alice}\textra",
+                $"{TrafficMonitor.GetTickCount64()}\tudp\t10.0.0.1:50000\t203.0.113.7:443\t\t{editor}\tDirect\t0\t{alice}.exe",
                 $"{TrafficMonitor.GetTickCount64()}\tudp\t10.0.0.1:50000\t203.0.113.7:443\t\t{editor}\tunknown\t0",
                 $"{TrafficMonitor.GetTickCount64() - 31000}\ttcp\t10.0.0.1:50000\t203.0.113.7:443\t\t{editor}\tBlock\t0",
             }

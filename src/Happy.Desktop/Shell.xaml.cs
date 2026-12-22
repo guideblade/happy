@@ -81,6 +81,7 @@ public partial class Shell : Window
         DrawStatus();
         ShowVersion();
         InitializeAppUpdates();
+        InitializeEarlyUpdatesCode();
         ShowPage(ProfilesTab);
         Render();
         // A tray launch can spend its whole lifetime without a Loaded event.
@@ -103,6 +104,7 @@ public partial class Shell : Window
             ipLookup.Invalidate();
         };
         _ = new SublevelHost(this, LogoFace, Overlay, Sidebar, EditorPane);
+        InitializeSidebarShortcuts();
         PreviewKeyDown += ToolKey;
         TestHost.TextChanged += (_, _) => CancelSiteCheck();
         SiteProfile.SelectionChanged += (_, _) => CancelSiteCheck();
@@ -252,21 +254,29 @@ public partial class Shell : Window
         RefreshSiteProfiles();
         Remember.IsChecked = policy.RememberMappings;
         DefaultText.FontFamily = RouteFont(policy.DefaultRoute);
-        bool hasRoutes = policy.Profiles.Count > 0;
-        DefaultChevron.Visibility = hasRoutes ? Visibility.Visible : Visibility.Collapsed;
-        DefaultButton.ToolTip = hasRoutes ? Tr("Choose where traffic goes by default") : null;
-        string defaultName = hasRoutes ? RouteLabel(policy, policy.DefaultRoute) : Tr("New route");
+        DefaultChevron.Visibility = Visibility.Visible;
+        DefaultButton.ToolTip = Tr("Choose where traffic goes by default");
+        string defaultName = RouteLabel(policy, policy.DefaultRoute);
         CountryFlags.SetText(DefaultText, defaultName);
         System.Windows.Automation.AutomationProperties.SetName(
             DefaultButton,
-            hasRoutes ? Tr("Default route · ") + defaultName : Tr("Add route")
+            Tr("Default route · ") + defaultName
         );
         expiryLabels.Clear();
         clearPings.Clear();
         ProfilesList.Children.Clear();
         if (policy.Profiles.Count == 0)
             ProfilesList.Children.Add(
-                Card(Info(Tr("Add your first route"), Tr("Nothing here yet")))
+                Card(
+                    policy.HasDirectDefault
+                        ? Info(
+                            Tr("No VPN routes"),
+                            Tr(
+                                "Direct uses your regular internet connection. Sites can see your public IP address."
+                            )
+                        )
+                        : Info(Tr("Add your first route"), Tr("Nothing here yet"))
+                )
             );
         foreach (var kv in policy.Profiles.OrderByDescending(x => x.Key == policy.DefaultRoute))
             ProfileRow(kv.Key, kv.Value);
@@ -300,6 +310,10 @@ public partial class Shell : Window
         PolicyStore.Save(copy);
         if (
             copy.DefaultRoute != policy.DefaultRoute
+            || copy.UserDefaults.Count != policy.UserDefaults.Count
+            || copy.UserDefaults.Any(pair =>
+                policy.UserDefaults.GetValueOrDefault(pair.Key) != pair.Value
+            )
             || policy.Profiles.Any(pair => copy.Profiles.GetValueOrDefault(pair.Key) != pair.Value)
         )
             InvalidateIp();

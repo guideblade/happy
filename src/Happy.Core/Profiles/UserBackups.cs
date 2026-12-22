@@ -160,7 +160,8 @@ internal static class UserBackups
                 return;
             var updates = Path.Combine(folder, "Updates");
             bool hasUpdates = Exists(updates, directory: true);
-            foreach (var name in Settings)
+            // Older snapshots included the former per-user early update preference.
+            foreach (var name in Settings.Append(@"Updates\early-updates.txt"))
             {
                 string file = Path.Combine(folder, name);
                 if (Exists(file, directory: false))

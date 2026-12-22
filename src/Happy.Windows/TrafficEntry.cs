@@ -28,7 +28,8 @@ internal sealed record TrafficIdentity(
     int? Pid,
     string? ParentPath,
     int? ParentPid,
-    DateTimeOffset? Started = null
+    DateTimeOffset? Started = null,
+    string? UserSid = null
 );
 
 internal sealed record TrafficEntry(
@@ -58,7 +59,7 @@ internal sealed record TrafficEntry(
     internal TrafficEntry Review(RouteSnapshot routes)
     {
         int port = int.Parse(Destination[(Destination.LastIndexOf(':') + 1)..]);
-        var expected = routes.Compare(App.Path, Host, port, Paused);
+        var expected = routes.Compare(App.Path, Host, port, Paused, App.UserSid);
         var issue = TrafficIssue.None;
         string? related = null;
         if (Revision != routes.Revision)
@@ -71,7 +72,11 @@ internal sealed record TrafficEntry(
             issue = TrafficIssue.RouterIdentity;
         else if (expected?.Via != Via)
             issue = TrafficIssue.Mismatch;
-        else if (!Protected && expected.Match == null && routes.SimilarPath(App.Path) is { } other)
+        else if (
+            !Protected
+            && expected.Match == null
+            && routes.SimilarPath(App.Path, App.UserSid) is { } other
+        )
         {
             issue = TrafficIssue.DifferentPath;
             related = other;
@@ -80,7 +85,7 @@ internal sealed record TrafficEntry(
             !Protected
             && expected.Match == null
             && App.ParentPath is { } parent
-            && routes.App(parent) != null
+            && routes.App(parent, App.UserSid) != null
         )
             issue = TrafficIssue.ParentRule;
         else if (Fallback && expected.Match != null)

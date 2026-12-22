@@ -9,8 +9,12 @@ public partial class Policy
     // so renaming a profile never changes its switch or the default route.
     public HashSet<string> DisabledRouteGroups { get; set; } = [];
 
-    public void SetRouteGroupEnabled(string route, bool enabled)
+    public static string RouteGroup(string route, string? userSid) =>
+        userSid == null ? route : userSid + "/" + route;
+
+    public void SetRouteGroupEnabled(string route, bool enabled, string? userSid = null)
     {
+        route = RouteGroup(route, userSid);
         if (enabled)
             DisabledRouteGroups.Remove(route);
         else
@@ -22,7 +26,7 @@ public partial class Policy
             .SelectMany(group => group.Members.Select(key => (key, group)))
             .ToDictionary(pair => pair.key, pair => pair.group, StringComparer.OrdinalIgnoreCase);
 
-    private IReadOnlyList<Rule> EnabledPersonalRules()
+    internal IReadOnlyList<Rule> EnabledPersonalRules()
     {
         if (DisabledRouteGroups.Count == 0 && Groups.All(group => group.Enabled))
             return Rules;
@@ -32,7 +36,7 @@ public partial class Policy
             .Where(rule =>
                 assigned.TryGetValue(RuleGroup.Key(rule), out var group)
                     ? group.Enabled
-                    : !DisabledRouteGroups.Contains(rule.Via)
+                    : !DisabledRouteGroups.Contains(RouteGroup(rule.Via, rule.UserSid))
             )
             .ToArray();
     }
@@ -82,7 +86,9 @@ public partial class Policy
         if (Lists.Count == 0)
             return result;
         var domains = new HashSet<string>(
-            personal.Where(r => r.Type == "Domain").Select(r => Rule.Domain(r.Match)),
+            personal
+                .Where(r => r.Type == "Domain" && r.UserSid == null)
+                .Select(r => Rule.Domain(r.Match)),
             StringComparer.OrdinalIgnoreCase
         );
         var used = new HashSet<string>(
@@ -131,12 +137,16 @@ public partial class Policy
 
     void ValidateBook()
     {
-        if (
-            DisabledRouteGroups.Any(route =>
-                route is not ("Direct" or "Block") && !Profiles.ContainsKey(route)
+        foreach (var key in DisabledRouteGroups)
+        {
+            var split = key.IndexOf('/');
+            var route = key[(split + 1)..];
+            if (
+                split >= 0 && !Rule.ValidAccount(key[..split])
+                || route is not ("Direct" or "Block") && !Profiles.ContainsKey(route)
             )
-        )
-            throw new Exception("Choose a valid route group.");
+                throw new Exception("Choose a valid route group.");
+        }
         var ids = new HashSet<string>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void CheckName(string id, string name)

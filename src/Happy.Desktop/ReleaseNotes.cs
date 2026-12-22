@@ -4,12 +4,20 @@ internal sealed record ReleaseNote(Version Version, params string[] Changes);
 
 internal static class ReleaseNotes
 {
+    internal const int PageSize = 3;
     const string SeenFile = "last-seen.txt";
     const string HideFile = "hide-release-notes.txt";
 
     // Keep older entries bundled so a skipped release is readable offline.
     internal static readonly ReleaseNote[] History =
     [
+        new(
+            new Version(1, 2, 0),
+            "Happy now installs once for all Windows users on this PC.",
+            "Filter apps by installation scope and set routing rules for individual Windows accounts.",
+            "Hold Ctrl to see sidebar shortcuts.",
+            "Visual updates to the interface."
+        ),
         new(
             new Version(1, 1, 0),
             "Added a connection log and local log files. By default, Happy deletes logs older than one hour.",
@@ -91,6 +99,13 @@ internal static class ReleaseNotes
             "RouteLock",
             "Happy.dll"
         );
+        var shared = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "Happy",
+            "Happy.dll"
+        );
+        if (File.Exists(shared))
+            old = shared;
         if (!File.Exists(old) || Seen(AppUpdates.Folder) != null)
             return;
         try

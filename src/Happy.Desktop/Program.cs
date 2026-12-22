@@ -7,6 +7,8 @@ static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--migrate-install"])
+            return LegacyInstall.Migrate() ? 0 : 1;
         if (args is ["--backup-before-install"])
         {
             try
@@ -122,6 +124,13 @@ static class Program
             try
             {
                 var p = PolicyStore.Load();
+                if (!p.Profiles.ContainsKey(p.DefaultRoute))
+                {
+                    Console.WriteLine(
+                        "The Global default is not a VPN. No connectivity check was sent."
+                    );
+                    return 3;
+                }
                 Engine.Probe(p, p.DefaultRoute).GetAwaiter().GetResult();
                 Console.WriteLine(
                     "Default route reached HTTPS 204 through isolated loopback proxy."
@@ -156,6 +165,7 @@ static class Program
         try
         {
             UiLanguage.Current.Load();
+            LegacyInstall.Migrate();
             EditorStartup.Current.Upgrade();
             var shell = new Shell();
             app.Startup += (_, _) =>

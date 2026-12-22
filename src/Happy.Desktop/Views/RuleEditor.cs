@@ -28,8 +28,38 @@ public partial class Shell
             SelectedValuePath = "Key",
             SelectedValue = appOnly ? "App" : initial?.Type ?? "Domain",
         };
-        if (!appOnly)
-            Field(box, "MatchType", Tr("Match type"), type);
+        var selected = RuleScopeFor(initial?.UserSid);
+        var scope = new ChoiceBox
+        {
+            ItemsSource = AppScope
+                .Options.Where(s => s != AppScope.All && s != AppScope.Unknown)
+                .Append(selected)
+                .Distinct()
+                .Select(s => new { Scope = s, Label = ScopeLabel(s) })
+                .ToArray(),
+            DisplayMemberPath = "Label",
+            SelectedValuePath = "Scope",
+            SelectedValue = selected,
+        };
+        string? Account() =>
+            scope.SelectedValue is AppScope account
+                ? account == AppScope.Global
+                    ? null
+                    : account.Id
+                : throw new Exception(Tr("Choose a Windows account."));
+        if (appOnly)
+            Field(box, "RuleScope", Tr("Rule scope"), scope);
+        else
+        {
+            var fields = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
+            var kind = new StackPanel { Margin = new Thickness(0, 0, 6, 0) };
+            var owner = new StackPanel { Margin = new Thickness(6, 0, 0, 0) };
+            Field(kind, "MatchType", Tr("Match type"), type);
+            Field(owner, "RuleScope", Tr("Rule scope"), scope);
+            fields.Children.Add(kind);
+            fields.Children.Add(owner);
+            box.Children.Add(fields);
+        }
         var input = new StackPanel();
         box.Children.Add(input);
         var match = new TextBox
@@ -54,6 +84,11 @@ public partial class Shell
         };
         input.Children.Add(tips);
         AppPicker? picker = null;
+        scope.SelectionChanged += (_, _) =>
+        {
+            if (picker != null)
+                picker.RuleSid = Account();
+        };
         var slot = new Border { Visibility = Visibility.Collapsed };
         box.Children.Add(slot);
         bool Picking() => !bulk && type.SelectedValue as string == "App";
@@ -94,8 +129,12 @@ public partial class Shell
                     slot.Child = picker = new AppPicker(
                         w,
                         policy,
-                        initial?.Type == "App" ? initial.Match : null
-                    );
+                        initial?.Type == "App" ? initial.Match : null,
+                        initial?.UserSid
+                    )
+                    {
+                        RuleSid = Account(),
+                    };
                 picker.Activate();
             }
             tips.Text = type.SelectedIndex switch
@@ -108,7 +147,7 @@ public partial class Shell
         }
         type.SelectionChanged += (_, _) => Tip();
         Tip();
-        var via = RouteSelect(old?.Via ?? policy.DefaultRoute);
+        var via = RouteSelect(initial?.Via ?? policy.DefaultFor(Account()));
         var groups = new Dictionary<string, string> { { "", Tr("Auto · by route") } };
         foreach (var g in policy.Groups)
             groups[g.Id] = g.Enabled ? g.Name : g.Name + Tr(" · Off");
@@ -151,12 +190,14 @@ public partial class Shell
                         var rule = new Rule(
                             (string)type.SelectedValue,
                             item,
-                            (string)via.SelectedValue
+                            (string)via.SelectedValue,
+                            Account()
                         ).Clean();
                         if (
                             rule.Type == "App"
                             && q.Rules.FirstOrDefault(r =>
                                 r.Type == "App"
+                                && r.UserSid == rule.UserSid
                                 && StringComparer.OrdinalIgnoreCase.Equals(r.Match, rule.Match)
                             )
                                 is Rule existing

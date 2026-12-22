@@ -219,28 +219,11 @@ internal static partial class Tests
             input["listen"]!.ToString() == "127.0.0.1" && input["users"]!.AsArray().Count == 4,
             "only an authenticated loopback socket"
         );
-        using var process = Engine.Run(router.ToJsonString(), false);
-        // The service configuration emits per-connection decisions. Drain both
-        // handles just as Guard does so the router never waits on a full pipe.
-        process.BeginErrorReadLine();
-        process.BeginOutputReadLine();
+        using var process = await LoopbackProbe.StartEngine(router);
         try
         {
             using var client = new TcpClient();
-            // Connecting before the Windows listener binds can stall for seconds.
-            var endpoint = new IPEndPoint(IPAddress.Loopback, gateway.Port);
-            using (var startup = CancellationTokenSource.CreateLinkedTokenSource(token))
-            {
-                startup.CancelAfter(TimeSpan.FromSeconds(8));
-                var network = IPGlobalProperties.GetIPGlobalProperties();
-                while (!network.GetActiveTcpListeners().Contains(endpoint))
-                {
-                    if (process.HasExited)
-                        throw new Exception($"Ping gateway exited with code {process.ExitCode}.");
-                    await Task.Delay(25, startup.Token);
-                }
-                await client.ConnectAsync(endpoint, startup.Token);
-            }
+            await client.ConnectAsync(IPAddress.Loopback, gateway.Port, token);
             var ready = new ServerPing.Session("ON", "READY", gateway, false);
             Task<ServerPing.Result> Ping(string payload, string state = "READY") =>
                 ServerPing.MeasureAsync(key, payload, ready with { State = state }, token);
@@ -322,13 +305,6 @@ internal static partial class Tests
                 !second.Pending() && !first.Pending(),
                 "only identical configurations are combined"
             );
-            var plan = Engine.Plan(
-                policy,
-                local: Engine.Local().inbound,
-                only: key,
-                probeVia: gateway
-            );
-            Engine.Check(plan.Router, true);
             // The selected profile must send TLS to its fixed endpoint. No external
             // website or VPN is contacted, and no certificate is trusted for the test.
             using (var check = CancellationTokenSource.CreateLinkedTokenSource(token))

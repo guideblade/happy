@@ -26,7 +26,10 @@ public static class BorderMetrics
     public static Thickness ListItemMargin { get; } = new(0, 1, 0, 1);
     public static Thickness ListItemPadding { get; } = new(12, 9, 12, 9);
     public const double AppRowHeight = 56;
+    public const double AccordionHeaderHeight = 48;
     public const double AppListHeight = 4 * AppRowHeight + 2 * (Width + ListGap);
+    public const double DomainRowHeight = 40;
+    public const double DomainPreviewHeight = 5 * DomainRowHeight + 2 * (Width + ListGap);
     public static Thickness ThumbInset { get; } = new(ListGap, 1, 0, 1);
     public static Thickness PageBottom { get; } = new(0, 0, 0, PageInset);
 
@@ -41,7 +44,6 @@ public static class BorderMetrics
     // Insets end at the visible glyph. Keep the transparent part of an icon
     // button in the gutter so its click target stays full size.
     internal const double RowInset = 15;
-    internal const double DetailInset = 34;
     internal const double IconPadding = 7;
 
     internal static double EndIcon(double inset) => inset - IconPadding;
@@ -50,9 +52,35 @@ public static class BorderMetrics
     // in their square slots. Keep the text column fixed when aligning their ink.
     internal static Thickness LeadingNarrowIcon(double gap) => new(-2, 0, gap + 2, 0);
 
-    internal const double RuleInset = 18;
-    public static Thickness RuleHeadingInset { get; } = new(RuleInset, 10, 0, 9);
-    public static Thickness LogHeadingInset { get; } = new(RuleInset, 10, RuleInset, 9);
+    // Depth moves only the leading cell. Route, time, switch and action columns
+    // share the same trailing edge at every level in Rules and Logs.
+    internal const double TableInset = 18;
+    const double NestingStep = 16;
+    internal const double DisclosureSize = 10;
+    const double DisclosureGap = 12;
+    internal const double RuleIconSize = 30;
+
+    internal static Thickness RuleIconMargin(bool expandable) =>
+        new(expandable ? 0 : DisclosureSize + DisclosureGap, 0, 12, 0);
+
+    internal static Thickness DisclosureMargin(bool open) =>
+        open ? new Thickness(0, 0, DisclosureGap, 0) : LeadingNarrowIcon(DisclosureGap);
+
+    internal static int ScopeDepth(AppScope scope) => scope == AppScope.Unknown ? 1 : 0;
+
+    internal static double NestedOffset(int depth) => depth * NestingStep;
+
+    internal static double InlineInset(int depth) => TableInset + NestedOffset(depth);
+
+    internal static Thickness RuleActionsMargin { get; } = new(0, 0, EndIcon(TableInset), 0);
+    public static Thickness RuleHeadingInset { get; } = new(TableInset, 10, 0, 9);
+    public static Thickness LogHeadingInset { get; } = new(TableInset, 10, TableInset, 9);
+
+    // A Settings detail starts under its heading text, after the icon and gap.
+    const double SettingsIconSlot = 16 + 9;
+    public static Thickness SettingsRowMargin { get; } = new(TableInset, 15, TableInset, 15);
+    public static Thickness SettingsDetailMargin { get; } =
+        new(TableInset + SettingsIconSlot, 15, TableInset, 15);
     public static GridLength LogAppColumn { get; } = new(46, GridUnitType.Star);
     public static GridLength LogRouteColumn { get; } = new(41, GridUnitType.Star);
     public const double LogRouteMinWidth = 300;
@@ -62,6 +90,8 @@ public static class BorderMetrics
     // Align the heading with the visible track inside the larger click target.
     public const double GroupSwitchWidth = 60;
     public const double GroupTrackWidth = 48;
+    public static Thickness SettingsSwitchMargin { get; } =
+        new(0, 0, -(GroupSwitchWidth - GroupTrackWidth) / 2, 0);
     internal static Thickness GroupSwitchMargin { get; } = new(9, 0, 9, 0);
     public static GridLength EnabledColumn { get; } =
         new(GroupSwitchMargin.Left + GroupSwitchWidth + GroupSwitchMargin.Right);

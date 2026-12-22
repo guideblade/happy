@@ -8,5 +8,5 @@ public sealed class RuleGroup
     public bool Enabled { get; set; } = true;
     public List<string> Members { get; set; } = [];
 
-    public static string Key(Rule rule) => rule.Type + ":" + rule.Match;
+    public static string Key(Rule rule) => rule.Key();
 }

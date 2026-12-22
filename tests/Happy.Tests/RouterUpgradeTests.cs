@@ -33,6 +33,14 @@ internal static partial class Tests
             new("App", SampleApplication, "Direct"),
         ];
         var gateway = PingGateway.Create();
+        Expect(!Machine.RequiresScopedRouter(policy), "shared rules can use the legacy engine");
+        var scoped = new Rule("App", SampleApplication, "Block", "S-1-5-21-1-2-3-1001");
+        policy.Rules.Add(scoped);
+        Expect(Machine.RequiresScopedRouter(policy), "an account override requires the new engine");
+        policy.SetRouteGroupEnabled("Block", false, scoped.UserSid);
+        Expect(!Machine.RequiresScopedRouter(policy), "disabled overrides do not force an upgrade");
+        policy.SetRouteGroupEnabled("Block", true, scoped.UserSid);
+        policy.Rules.Remove(scoped);
         var active = Engine.Plan(policy, ping: gateway, observeTraffic: false);
         var paused = Engine.Plan(policy, true, observeTraffic: false);
         const string compat = "{\"marker\":\"compatibility engine\"}";
@@ -88,6 +96,8 @@ internal static partial class Tests
                 "success",
                 "stop refused",
                 "first file busy",
+                "engine busy",
+                "marker busy",
                 "config busy",
                 "new service failed",
                 "pipe failed",
@@ -99,17 +109,33 @@ internal static partial class Tests
         {
             var directory = Directory.CreateTempSubdirectory("happy-upgrade-");
             string guard = Path.Combine(directory.FullName, "Guard.exe");
+            string engine = Path.Combine(directory.FullName, Engine.CoreName);
+            string worker = Path.Combine(directory.FullName, "RuleHost.dll");
+            string ready = Path.Combine(directory.FullName, "ready.txt");
+            string source = Path.Combine(directory.FullName, "incoming");
             string sid = Path.Combine(directory.FullName, "logs.sid");
             string config = Path.Combine(directory.FullName, "config.bin");
             bool oldSid = scenario == "prior SID";
             try
             {
                 File.WriteAllText(guard, "old");
+                File.WriteAllText(engine, "old-engine");
+                File.WriteAllText(worker, "old-worker");
+                File.WriteAllText(ready, "RouteLock 0.1");
+                File.WriteAllText(source, "new-engine");
+                using (var rejected = new Machine.RouterFiles())
+                    Fails(
+                        () => rejected.StageComponent(source, engine, Engine.Hash),
+                        "reject an unverified engine before stopping the service"
+                    );
                 File.WriteAllText(config, "old-config");
                 if (oldSid)
                     File.WriteAllText(sid, "previous account");
                 bool Intact(bool next) =>
                     File.ReadAllText(guard) == (next ? "new" : "old")
+                    && File.ReadAllText(engine) == (next ? "new-engine" : "old-engine")
+                    && File.ReadAllText(worker) == (next ? "new-worker" : "old-worker")
+                    && File.ReadAllText(ready) == (next ? Engine.Hash : "RouteLock 0.1")
                     && File.ReadAllText(config) == (next ? "new-config" : "old-config")
                     && (
                         next ? File.ReadAllText(sid) == "current account"
@@ -121,12 +147,21 @@ internal static partial class Tests
                 using (var files = new Machine.RouterFiles())
                 {
                     files.Stage(guard, "new"u8.ToArray());
+                    files.StageComponent(
+                        source,
+                        engine,
+                        Convert.ToHexString(SHA256.HashData("new-engine"u8))
+                    );
+                    files.Stage(worker, "new-worker"u8.ToArray());
                     files.Stage(sid, "current account"u8.ToArray());
                     files.Stage(config, "new-config"u8.ToArray());
+                    files.Stage(ready, Encoding.ASCII.GetBytes(Engine.Hash));
                     Expect(Intact(false), "all staging before service stop");
                     using var locked =
                         scenario == "config busy" ? File.OpenRead(config)
                         : scenario == "first file busy" ? File.OpenRead(guard)
+                        : scenario == "engine busy" ? File.OpenRead(engine)
+                        : scenario == "marker busy" ? File.OpenRead(ready)
                         : null;
                     code = files.Activate(
                         () =>
@@ -153,7 +188,8 @@ internal static partial class Tests
                 string[] order =
                     success ? ["stop", "new"]
                     : blocked ? ["stop", "new", "stop"]
-                    : scenario is "stop refused" or "first file busy" or "config busy"
+                    : scenario == "stop refused"
+                    || scenario.EndsWith(" busy", StringComparison.Ordinal)
                         ? ["stop", "old"]
                     : ["stop", "new", "stop", "old"];
                 Expect(

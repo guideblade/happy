@@ -5,6 +5,28 @@
         <ResourceDictionary Source="Dark.xaml" />
         <ResourceDictionary Source="Branding/HappyMark.xaml" />
       </ResourceDictionary.MergedDictionaries>
+      <!-- Only the compact preview scrolls by whole, single-line domains.
+           The full list keeps wrapping long entries. -->
+      <Style x:Key="DomainPreview" TargetType="ListBox" BasedOn="{StaticResource {x:Type ListBox}}">
+        <Setter Property="MaxHeight" Value="{x:Static local:BorderMetrics.DomainPreviewHeight}" />
+        <Setter Property="VirtualizingPanel.ScrollUnit" Value="Item" />
+        <Setter Property="Background" Value="#131315" />
+        <Setter Property="Margin" Value="0,0,0,12" />
+        <Setter Property="ItemContainerStyle">
+          <Setter.Value>
+            <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+              <Setter Property="Height" Value="{x:Static local:BorderMetrics.DomainRowHeight}" />
+            </Style>
+          </Setter.Value>
+        </Setter>
+        <Setter Property="ItemTemplate">
+          <Setter.Value>
+            <DataTemplate>
+              <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding}" ToolTipOpening="PreviewDomainTooltip" />
+            </DataTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
     </ResourceDictionary>
   </Window.Resources>
   <Grid>
@@ -20,6 +42,10 @@
             <Image x:Name="LogoFace" Source="{StaticResource HappyMark}" Width="28" Height="28" AutomationProperties.Name="Happy" />
             <Path Data="{StaticResource HappyType}" Fill="#F6F5FA" Width="82" Height="24" Stretch="Uniform" VerticalAlignment="Center" Margin="8,6,0,0" />
           </StackPanel>
+          <Button x:Name="SidebarUpdate" Style="{StaticResource Primary}" Height="36" Margin="0,0,0,8"
+                  Visibility="{Binding Visibility, ElementName=UpdateAction, FallbackValue=Collapsed}"
+                  IsEnabled="{Binding IsEnabled, ElementName=UpdateAction}" AutomationProperties.HelpText="{Binding Content, ElementName=UpdateAction}"
+                  Click="SidebarUpdateClicked" />
           <Button x:Name="ProfilesTab" Style="{StaticResource Nav}" Content="{local:Ui 'Home'}" Click="Page" />
           <Button x:Name="RulesTab" Style="{StaticResource Nav}" Content="{local:Ui 'Routing rules'}" Click="Page" />
           <Button x:Name="BlockingTab" Style="{StaticResource Nav}" Content="{local:Ui 'Ad blocking'}" Click="Page" />
@@ -34,10 +60,11 @@
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom">
           <Border Style="{StaticResource Divider}" Margin="4,0,4,13" />
-          <Button x:Name="DefaultButton" Click="SelectDefault" Style="{StaticResource NavigationFlat}" HorizontalContentAlignment="Stretch" Padding="10,9">
+          <Button x:Name="DefaultButton" Click="SelectDefault" Style="{StaticResource NavigationFlat}" HorizontalContentAlignment="Stretch" Padding="10,9"
+                  Tag="M12 1L22 6V18L12 23L2 18V6Z M2 6L12 12L22 6 M12 12V23">
             <DockPanel>
               <Path x:Name="DefaultChevron" Style="{StaticResource Glyph}" Width="11" Height="12" Margin="8,0,0,0" DockPanel.Dock="Right" Data="M6 9L12 3L18 9 M6 15L12 21L18 15" />
-              <Path Stroke="{StaticResource AccentIcon}" Style="{StaticResource Glyph}" Width="16" Height="16" Margin="0,0,10,0" Data="M12 1L22 6V18L12 23L2 18V6Z M2 6L12 12L22 6 M12 12V23" />
+              <Control Style="{StaticResource SidebarIcon}" Foreground="{StaticResource AccentIcon}" Margin="0,0,10,0" />
               <TextBlock x:Name="DefaultText" Foreground="{StaticResource Ink}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
             </DockPanel>
           </Button>
@@ -197,7 +224,7 @@
               <DockPanel>
                 <Button x:Name="LogUpdateRouter" DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="UpdateRouter" VerticalAlignment="Center" Margin="16,0,0,0" Content="{local:Ui 'Update router'}" />
                 <StackPanel>
-                  <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Update the router to view logs'}" />
+                  <TextBlock x:Name="LogUpgradeTitle" Style="{StaticResource Title}" Text="{local:Ui 'Update the router to view logs'}" />
                   <TextBlock Style="{StaticResource Fine}" Margin="0,5,0,0" Text="{local:Ui 'Windows will ask for permission. Internet access may pause briefly. Lockdown stays on.'}" />
                 </StackPanel>
               </DockPanel>
@@ -354,7 +381,7 @@
                 </local:SmoothBorder>
                 <local:SmoothBorder x:Name="LogSettingsCard" Style="{StaticResource Card}" Padding="0">
                   <StackPanel>
-                    <DockPanel Margin="18,15">
+                    <DockPanel Margin="{x:Static local:BorderMetrics.SettingsRowMargin}">
                       <Button x:Name="DeleteRecordings" DockPanel.Dock="Right" Content="{local:Ui 'Delete recordings'}" Click="DeleteLogFiles" Margin="10,0,0,0" Foreground="{StaticResource DangerText}" />
                       <Button DockPanel.Dock="Right" Content="{local:Ui 'Open folder'}" Click="OpenLogFolder" Style="{StaticResource NavigationButton}" />
                       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -363,7 +390,7 @@
                       </StackPanel>
                     </DockPanel>
                     <Border Style="{StaticResource Divider}" />
-                    <Grid Margin="43,15,18,15">
+                    <Grid Margin="{x:Static local:BorderMetrics.SettingsDetailMargin}">
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" MaxWidth="390" />
@@ -382,7 +409,7 @@
                       <local:ChoiceBox x:Name="LogDelayPicker" Grid.Row="1" Grid.Column="1" Margin="0,12,0,0" MaxDropDownHeight="360" AutomationProperties.Name="{local:Ui 'Auto-pause'}" />
                     </Grid>
                     <Border Style="{StaticResource Divider}" />
-                    <Grid Margin="43,15,18,15">
+                    <Grid Margin="{x:Static local:BorderMetrics.SettingsDetailMargin}">
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" MaxWidth="390" />
@@ -392,24 +419,30 @@
                     </Grid>
                   </StackPanel>
                 </local:SmoothBorder>
-                <local:SmoothBorder Style="{StaticResource Card}" Padding="0">
+                <local:SmoothBorder x:Name="UpdatesCard" Style="{StaticResource Card}" Padding="0">
                   <StackPanel>
-                    <DockPanel Margin="18,15">
-                      <Button DockPanel.Dock="Right" x:Name="CheckUpdateButton" Content="{local:Ui 'Check now'}" Margin="10,0,0,0" Click="CheckUpdatesNow" Style="{StaticResource NavigationButton}" VerticalAlignment="Center" />
-                      <Button DockPanel.Dock="Right" Content="{local:Ui 'Update history'}" Style="{StaticResource NavigationFlat}" Foreground="{StaticResource AccentText}" Click="OpenReleaseHistory" VerticalAlignment="Center" />
-                      <StackPanel VerticalAlignment="Center">
-                        <StackPanel Style="{StaticResource SettingsHeading}">
-                          <Path Data="M12 2V15M6 9L12 15L18 9M3 15V20Q3 22 5 22H19Q21 22 21 20V15" Stroke="{StaticResource AccentIcon}" Style="{StaticResource Glyph}" Width="16" Height="16" Margin="0,0,9,0" />
-                          <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Updates'}" />
-                        </StackPanel>
-                        <DockPanel x:Name="UpdateResult" Margin="25,5,10,0">
-                          <Button DockPanel.Dock="Right" x:Name="UpdateAction" Margin="8,0,0,0" Click="UpdateClicked" Style="{StaticResource NavigationPrimary}" />
-                          <TextBlock x:Name="UpdateStatus" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
-                        </DockPanel>
+                    <DockPanel Margin="{x:Static local:BorderMetrics.SettingsRowMargin}">
+                      <StackPanel DockPanel.Dock="Left" Style="{StaticResource SettingsHeading}" VerticalAlignment="Center">
+                        <Path Data="M12 2V15M6 9L12 15L18 9M3 15V20Q3 22 5 22H19Q21 22 21 20V15" Stroke="{StaticResource AccentIcon}" Style="{StaticResource Glyph}" Width="16" Height="16" Margin="0,0,9,0" />
+                        <TextBlock x:Name="UpdatesTitle" Style="{StaticResource Title}" Text="{local:Ui 'Updates'}" />
                       </StackPanel>
+                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="UpdateHistoryButton" Click="OpenReleaseHistory" Style="{StaticResource SettingsIconButton}"
+                                AutomationProperties.Name="{local:Ui 'Update history'}" ToolTip="{local:Ui 'Update history'}">
+                          <Path Style="{StaticResource Glyph}" Width="16" Height="16" Data="M3 11A9 9 0 1 1 5.5 18M3 5V11H9M12 7V12L15.5 14" />
+                        </Button>
+                        <Button x:Name="CheckUpdateButton" Click="CheckUpdatesNow" Style="{StaticResource SettingsIconButton}" Margin="3,0,0,0"
+                                AutomationProperties.Name="{local:Ui 'Check now'}" ToolTip="{local:Ui 'Check now'}">
+                          <Path Style="{StaticResource Glyph}" Width="16" Height="16" Data="M21 9A9 9 0 0 0 5 6L2 9M2 3V9H8M3 15A9 9 0 0 0 19 18L22 15M22 21V15H16" />
+                        </Button>
+                        <Button x:Name="UpdateAction" Margin="10,0,0,0" Click="UpdateClicked" Style="{StaticResource NavigationPrimary}" VerticalAlignment="Center" />
+                      </StackPanel>
+                      <local:SmoothBorder x:Name="UpdateResult" Background="{StaticResource SelectedFill}" CornerRadius="13" Padding="10,4" Margin="12,0,8,0" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <TextBlock x:Name="UpdateStatus" FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+                      </local:SmoothBorder>
                     </DockPanel>
                     <Border Style="{StaticResource Divider}" />
-                    <Grid Margin="43,15,18,15">
+                    <Grid Margin="{x:Static local:BorderMetrics.SettingsDetailMargin}">
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" MaxWidth="390" />
@@ -422,6 +455,20 @@
                         <ComboBoxItem Content="{local:Ui 'Download and install'}" />
                       </local:ChoiceBox>
                     </Grid>
+                    <StackPanel x:Name="EarlyUpdatesRow" Visibility="Collapsed">
+                      <Border Style="{StaticResource Divider}" />
+                      <DockPanel Margin="{x:Static local:BorderMetrics.SettingsDetailMargin}">
+                        <ToggleButton x:Name="EarlyUpdatesToggle" DockPanel.Dock="Right" Style="{StaticResource GroupSwitch}"
+                                      Margin="{x:Static local:BorderMetrics.SettingsSwitchMargin}"
+                                      AutomationProperties.Name="{local:Ui 'Early updates'}"
+                                      AutomationProperties.HelpText="{local:Ui 'Skip the one-hour wait'}" />
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                          <TextBlock Text="{local:Ui 'Early updates'}" />
+                          <TextBlock Style="{StaticResource Fine}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                     Text="{local:Ui 'Skip the one-hour wait'}" />
+                        </StackPanel>
+                      </DockPanel>
+                    </StackPanel>
                   </StackPanel>
                 </local:SmoothBorder>
                 <local:SmoothBorder Style="{StaticResource Card}" Padding="18,16">
@@ -471,7 +518,7 @@
                         <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'VPN and lockdown'}" />
                       </StackPanel>
                       <StackPanel Grid.Column="1">
-                        <TextBlock Style="{StaticResource Fine}" Margin="0,0,0,10" Text="{local:Ui 'Pause allows only Direct exceptions.'}" />
+                        <TextBlock Style="{StaticResource Fine}" Margin="0,0,0,10" Text="{local:Ui 'Pause allows only Direct traffic.'}" />
                         <WrapPanel>
                           <Button x:Name="Pause" Click="PauseVpn" Style="{StaticResource Primary}" Margin="0,0,8,4" />
                           <Button x:Name="Keep" Content="{local:Ui 'Stay connected'}" Style="{StaticResource Primary}" Click="KeepTrial" Margin="0,0,8,4" />

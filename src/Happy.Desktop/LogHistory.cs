@@ -29,9 +29,11 @@ internal sealed class LogHistory
 
     readonly LinkedList<(DateTimeOffset Start, DateTimeOffset Until)> released = new();
     readonly List<DateTimeOffset> landmarks = [];
+    readonly List<LogAppUpdate> updates = [];
     DateTimeOffset? protectedStart;
     internal TimeSpan? Retention { get; set; } = TimeSpan.FromHours(1);
     internal IReadOnlyList<DateTimeOffset> Landmarks => landmarks;
+    internal IReadOnlyList<LogAppUpdate> Updates => updates;
     internal int Count { get; private set; }
     internal DateTimeOffset? Marker { get; private set; }
     internal DateTimeOffset? SecondMarker { get; private set; }
@@ -102,6 +104,12 @@ internal sealed class LogHistory
         protectedStart = next;
     }
 
+    internal void AppUpdated(LogAppUpdate update)
+    {
+        if (!updates.Contains(update))
+            updates.Add(update);
+    }
+
     internal void Applied(DateTimeOffset at)
     {
         int index = landmarks.BinarySearch(at);
@@ -127,6 +135,7 @@ internal sealed class LogHistory
         else
             released.Clear();
         landmarks.Clear();
+        updates.Clear();
         Marker = SecondMarker = protectedStart = null;
         Count = 0;
     }
@@ -159,11 +168,14 @@ internal sealed class LogHistory
 
     internal bool Update(DateTimeOffset now, TrafficEntry[] batch)
     {
-        var cutoff = Oldest(now) - Window;
+        var oldest = Oldest(now);
+        bool prunedUpdates =
+            updates.Count != 0 && updates.RemoveAll(update => update.At < oldest) > 0;
+        var cutoff = oldest - Window;
         int expired = LastApplied(cutoff) + 1;
         if (expired > 0)
             landmarks.RemoveRange(0, expired);
-        bool changed = expired > 0;
+        bool changed = expired > 0 || prunedUpdates;
         while (blocks.Count != 0)
         {
             var (block, items) = blocks.First();

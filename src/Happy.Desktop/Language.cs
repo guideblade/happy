@@ -21,6 +21,17 @@ internal static class Words
     internal static string Tr(string text) =>
         Ru ? RussianText.Value.GetValueOrDefault(text, text) : text;
 
+    internal static string ScopeLabel(AppScope scope) =>
+        scope == AppScope.All ? Tr("All scopes")
+        : scope == AppScope.Global ? Tr("Global")
+        : scope == AppScope.Unknown ? Tr("Unknown")
+        : scope.Name;
+
+    internal static AppScope RuleScopeFor(string? sid) =>
+        sid == null
+            ? AppScope.Global
+            : AppScope.Options.FirstOrDefault(s => s.Id == sid) ?? new AppScope(sid, sid);
+
     internal static string RouteLabel(Policy policy, string key) =>
         policy.Names.TryGetValue(key, out var name) ? name : Tr(policy.Label(key));
 

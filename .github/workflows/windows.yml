@@ -22,11 +22,24 @@ jobs:
     outputs:
       version: ${{ steps.package.outputs.version }}
       sha256: ${{ steps.package.outputs.sha256 }}
+      commit: ${{ steps.source.outputs.commit }}
+      tag_object: ${{ steps.tag.outputs.object }}
     defaults:
       run:
         shell: pwsh
     steps:
+      - name: Record the tag object before building
+        if: github.ref_type == 'tag'
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Unexpected version tag.' }
+          $object = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:GITHUB_REF_NAME" --jq '.object.sha'
+          if ($LASTEXITCODE -or $object -cnotmatch '^[a-f0-9]{40}$') { throw 'Cannot read the tag.' }
+          "object=$object" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: source
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -53,7 +66,7 @@ jobs:
 
   release:
     name: Create GitHub release
-    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request'
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request' && !github.event.deleted
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -69,6 +82,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
           SHA256: ${{ needs.build.outputs.sha256 }}
+          BUILT: ${{ needs.build.outputs.commit }}
+          TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$VERSION" ]]
@@ -76,17 +91,39 @@ jobs:
           file="Happy-Setup-$VERSION-x64.exe"
           cd installer
           printf '%s  %s\n' "$SHA256" "$file" | sha256sum --check --strict
-          # A matching version alone creates a draft. An explicit annotated tag
-          # opts this release into publication after the Windows checks pass.
+          [[ "$BUILT" =~ ^[a-f0-9]{40}$ && "$TAG_OBJECT" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_SHA" == "$BUILT" || "$GITHUB_SHA" == "$TAG_OBJECT" ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          ref="$repo/git/ref/tags/$GITHUB_REF_NAME"
+          # Pin the annotation itself as well as its commit. Retagging the same
+          # commit with a different message must not change a running job's intent.
+          check_source() {
+            local main
+            main=$(gh api "$repo/git/ref/heads/main" | jq -er '.object | select(.type == "commit") | .sha')
+            [[ "$main" =~ ^[a-f0-9]{40}$ ]]
+            gh api "$repo/compare/$BUILT...$main?per_page=1" | jq -e --arg built "$BUILT" '
+              .base_commit.sha == $built and .merge_base_commit.sha == $built
+              and (.status == "identical" or .status == "ahead")' > /dev/null
+            [[ "$(gh api "$ref" --jq '.object.sha')" == "$TAG_OBJECT" ]]
+          }
+
           flags=(--draft)
           replace=""
-          api="repos/$GITHUB_REPOSITORY/git"
-          tag=$(gh api "$api/ref/tags/$GITHUB_REF_NAME" --jq '.object | select(.type == "tag") | .sha')
-          if [[ "$GITHUB_EVENT_NAME" == push && -n "$tag" ]]; then
-            message=$(gh api "$api/tags/$tag" --jq '.message')
-            target=$(gh api "$api/tags/$tag" --jq '.object.sha')
-            [[ "$target" == "$GITHUB_SHA" || "$tag" == "$GITHUB_SHA" ]]
-            if [[ "$message" == "Publish Happy $VERSION" ]]; then
+          kind=$(gh api "$ref" | jq -er --arg tag "$TAG_OBJECT" '.object | select(.sha == $tag) | .type')
+          if [[ "$kind" == commit ]]; then
+            [[ "$TAG_OBJECT" == "$BUILT" ]]
+          else
+            [[ "$kind" == tag ]]
+            annotation=$(gh api "$repo/git/tags/$TAG_OBJECT")
+            jq -e --arg name "$GITHUB_REF_NAME" --arg built "$BUILT" '
+              .tag == $name and .object.type == "commit" and .object.sha == $built' <<< "$annotation" > /dev/null
+            # Allow a single conventional line ending. Reject extra lines before
+            # shell command substitution can silently strip trailing newlines.
+            message=$(jq -er '.message | sub("\\r?\\n\\z"; "") |
+              if test("[^ -~]") then "draft" else . end' <<< "$annotation")
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push && "$kind" == tag ]]; then
+            if [[ "$message" == "Publish Happy $VERSION" || "$message" == "Publish Happy $VERSION urgent" ]]; then
               flags=()
             elif [[ "$message" == "Replace Happy $VERSION "* ]]; then
               replace=${message##* }
@@ -106,11 +143,12 @@ jobs:
             echo
             echo "    $SHA256"
             echo
-            echo "[sing-box source](https://github.com/SagerNet/sing-box/tree/v1.14.9) · [Xray-core source](https://github.com/XTLS/Xray-core/tree/v26.10.31)"
+            echo "[sing-box source](https://github.com/SagerNet/sing-box/tree/v1.14.9) · [Windows router changes and build script]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/src/Router/Build.ps1) · [Xray-core source](https://github.com/XTLS/Xray-core/tree/v26.10.31)"
             echo
             echo "[Guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/Guide.md) · [Third-party sources and notices]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/ThirdParty.md)"
           } > "$RUNNER_TEMP/notes.md"
           if [[ -z "$replace" ]]; then
+            check_source
             gh release create "$GITHUB_REF_NAME" "$file" --repo "$GITHUB_REPOSITORY" \
               --verify-tag "${flags[@]}" --title "Happy $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
             exit 0
@@ -121,14 +159,15 @@ jobs:
           releases="repos/$GITHUB_REPOSITORY/releases"
           current="$releases/tags/$GITHUB_REF_NAME"
           old=$(gh api "$current" | jq -er --arg name "$file" --arg sha "sha256:$replace" '
-            select(.immutable != true and .draft == false and (.assets | length) == 1)
+            select(.immutable != true and .draft == false and .prerelease == false and (.assets | length) == 1)
             | .assets[0] | select(.name == $name and .digest == $sha) | .id')
           pending="$file.$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           cp "$file" "$pending"
+          check_source
           gh release upload "$GITHUB_REF_NAME" "$pending" --repo "$GITHUB_REPOSITORY"
           new=$(gh api "$current" | jq -er --arg name "$pending" --arg sha "sha256:${SHA256,,}" '
             .assets[] | select(.name == $name and .digest == $sha) | .id')
-          [[ "$(gh api "$api/ref/tags/$GITHUB_REF_NAME" --jq '.object.sha')" == "$tag" ]]
+          check_source
           rename_asset() {
             gh api --silent -X PATCH "$releases/assets/$1" -f name="$2"
           }
@@ -137,5 +176,6 @@ jobs:
             rename_asset "$old" "$file"
             exit 1
           fi
+          check_source
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
           gh api --silent -X DELETE "$releases/assets/$old"

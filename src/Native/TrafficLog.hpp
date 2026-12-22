@@ -10,9 +10,32 @@ struct TrafficLog
     struct Flow
     {
         ULONGLONG tick;
-        string source, destination, network, path, domain;
+        string source, destination, network, path, domain, pendingOwner, owner;
     };
     unordered_map<unsigned, Flow> flows;
+
+    // Match Rule.ValidAccount: a local/domain or cloud account followed by
+    // four canonical unsigned DWORDs. Never forward arbitrary diagnostic text.
+    static bool account(string_view sid)
+    {
+        if (!sid.starts_with("S-1-5-21-") && !sid.starts_with("S-1-12-1-"))
+            return false;
+        sid.remove_prefix(9);
+        for (int part = 0; part < 4; ++part)
+        {
+            unsigned value = 0;
+            auto end = sid.data() + sid.size();
+            auto number = from_chars(sid.data(), end, value);
+            if (number.ec != errc{} || (sid.front() == '0' && number.ptr != sid.data() + 1))
+                return false;
+            if (part == 3)
+                return number.ptr == end;
+            if (number.ptr == end || *number.ptr != '-')
+                return false;
+            sid.remove_prefix(number.ptr - sid.data() + 1);
+        }
+        return false;
+    }
 
     void expire(ULONGLONG now)
     {
@@ -50,7 +73,7 @@ struct TrafficLog
             {
                 if (flows.size() >= 1024)
                     flows.clear();
-                flows[id] = Flow{now, string(line), {}, udp ? "udp" : "tcp", {}, {}};
+                flows[id] = Flow{now, string(line), {}, udp ? "udp" : "tcp", {}, {}, {}, {}};
             }
             else if (take("connection to ") && flows.contains(id))
                 flows[id].destination = line;
@@ -60,8 +83,23 @@ struct TrafficLog
         if (it == flows.end() || !take("router: "))
             return {};
         Flow &flow = it->second;
+        // Pair only adjacent router diagnostics for this connection. A path
+        // may itself contain text resembling a process-owner diagnostic.
         if (take("found process path: "))
+        {
             flow.path = line;
+            flow.owner.clear();
+            if (!line.empty())
+                flow.owner.swap(flow.pendingOwner);
+            flow.pendingOwner.clear();
+            return {};
+        }
+        flow.pendingOwner.clear();
+        if (take("found process owner: "))
+        {
+            if (account(line))
+                flow.pendingOwner = line;
+        }
         else if (take("found fakeip domain: "))
             flow.domain = line;
         else if (take("match["))
@@ -70,7 +108,12 @@ struct TrafficLog
             auto bracket = line.find(']');
             if (separator == string_view::npos || bracket >= separator)
                 return {};
-            bool fallback = bracket + 1 == separator;
+            // A user-only condition is that account's default. A user plus
+            // any app or destination is an ordinary explicit rule.
+            auto condition = line.substr(bracket + 1, separator - bracket - 1);
+            constexpr string_view user = " user=";
+            bool fallback = condition.empty() ||
+                            (condition.starts_with(user) && account(condition.substr(user.size())));
             line.remove_prefix(separator + 4);
             if (line.starts_with("resolve"))
                 return {}; // WireGuard resolution precedes its routing action.
@@ -86,9 +129,14 @@ struct TrafficLog
             }
             string result;
             if (!route.empty() && !flow.destination.empty() && now - flow.tick <= 15000)
+            {
                 result = to_string(flow.tick) + "\t" + flow.network + "\t" + flow.source + "\t" +
                          flow.destination + "\t" + flow.domain + "\t" + flow.path + "\t" + route +
-                         (fallback ? "\t1\n" : "\t0\n");
+                         (fallback ? "\t1" : "\t0");
+                if (!flow.owner.empty())
+                    result += "\t" + flow.owner;
+                result += '\n';
+            }
             flows.erase(it);
             return result;
         }

@@ -57,7 +57,7 @@ public partial class Shell
         Refresh();
     }
 
-    void RefreshSession(string mode, bool ready, bool paused)
+    void RefreshSession(string mode, bool ready, bool paused, bool directDefault)
     {
         if (session == null)
             return;
@@ -66,6 +66,7 @@ public partial class Shell
         trayStatus = mode switch
         {
             "ON" when paused => Tr("VPNs paused"),
+            "ON" when ready && directDefault => Tr("Routing on"),
             "ON" when ready => Tr("Connected"),
             "ON" => Tr("Waiting for tunnel"),
             "TRIAL" => Tr("Temporary test"),

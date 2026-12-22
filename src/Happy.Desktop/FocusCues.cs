@@ -45,18 +45,15 @@ internal sealed class FocusCues
         var input = e.StagingItem.Input;
         if (input is KeyEventArgs key && key.RoutedEvent == Keyboard.PreviewKeyDownEvent)
         {
-            if (
-                key.Key
-                is Key.LeftShift
-                    or Key.RightShift
-                    or Key.LeftCtrl
-                    or Key.RightCtrl
-                    or Key.LWin
-                    or Key.RWin
-            )
-                return;
-            if (!keyboard)
-                ShowForKeyboard(Keyboard.FocusedElement);
+            var modifiers = Keyboard.Modifiers;
+            bool shortcut =
+                key.InputSource?.RootVisual is Shell shell
+                && (
+                    shell.IsIpShortcut(key.Key, modifiers)
+                    || shell.IsSidebarShortcut(key.Key, modifiers)
+                    || shell.IsEarlyUpdatesKey(key.Key, modifiers, Keyboard.FocusedElement)
+                );
+            PreviewKey(Keyboard.FocusedElement, key.Key, shortcut);
         }
         else if (
             input.RoutedEvent == Mouse.PreviewMouseDownEvent
@@ -79,6 +76,24 @@ internal sealed class FocusCues
                 Hide();
             pointer = now;
         }
+    }
+
+    internal void PreviewKey(IInputElement? focus, Key key, bool shortcut)
+    {
+        // Page shortcuts preserve the existing focus and any genuine tab cue.
+        if (
+            keyboard
+            || shortcut
+            || key
+                is Key.LeftShift
+                    or Key.RightShift
+                    or Key.LeftCtrl
+                    or Key.RightCtrl
+                    or Key.LWin
+                    or Key.RWin
+        )
+            return;
+        ShowForKeyboard(focus);
     }
 
     internal static Point? PointerPosition()

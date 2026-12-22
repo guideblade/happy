@@ -491,7 +491,11 @@ public partial class Shell
         string name = RouteLabel(policy, key);
         var actions = Line();
         if (!selected)
-            actions.Children.Add(Btn(Tr("Set default"), () => Change(q => q.DefaultRoute = key)));
+        {
+            var setDefault = Btn(Tr("Set default"), () => Change(q => q.DefaultRoute = key));
+            setDefault.ToolTip = Tr("Set the Global default for accounts that inherit it");
+            actions.Children.Add(setDefault);
+        }
         actions.Children.Add(PingButton(key, name, Profile.Kind(payload) == "WireGuard"));
         actions.Children.Add(
             IconButton(Tr("Edit ") + name, Edit, () => ProfileForm(key), navigation: true)
@@ -629,9 +633,48 @@ public partial class Shell
         return text.Width > label.ActualWidth + 1;
     }
 
-    Border RuleRow(Rule rule, string match)
+    // A leaf reserves the disclosure slot so its name follows the same
+    // nesting step as the name of its parent.
+    static void AddRuleName(
+        DockPanel cell,
+        UIElement glyph,
+        StackPanel caption,
+        UIElement? arrow = null,
+        Brush? fill = null
+    )
     {
-        var actions = Line(
+        if (arrow != null)
+            cell.Children.Add(arrow);
+        cell.Children.Add(
+            new SmoothBorder
+            {
+                Width = BorderMetrics.RuleIconSize,
+                Height = BorderMetrics.RuleIconSize,
+                Margin = BorderMetrics.RuleIconMargin(arrow != null),
+                Background = fill,
+                CornerRadius = BorderMetrics.ControlCorner,
+                Child = glyph,
+            }
+        );
+        cell.Children.Add(caption);
+    }
+
+    // Edit always hugs the table edge. Optional actions grow toward the name.
+    static StackPanel RuleRowActions(Button? edit = null, Button? secondary = null)
+    {
+        var actions = Line();
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        actions.Margin = BorderMetrics.RuleActionsMargin;
+        if (secondary != null)
+            actions.Children.Add(secondary);
+        if (edit != null)
+            actions.Children.Add(edit);
+        return actions;
+    }
+
+    Border RuleRow(Rule rule, string match, int depth)
+    {
+        var actions = RuleRowActions(
             IconButton(Tr("Edit ") + match, Edit, () => RuleForm(rule, false), navigation: true),
             IconButton(Tr("Remove ") + match, Trash, () =>
             {
@@ -692,27 +735,20 @@ public partial class Shell
             17,
             Color("#A7A7AE")
         );
-        glyph.Margin =
-            rule.Type == "Exact host"
-                ? BorderMetrics.LeadingNarrowIcon(14)
-                : new Thickness(0, 0, 14, 0);
         var destination = new DockPanel();
-        destination.Children.Add(glyph);
-        destination.Children.Add(info);
+        AddRuleName(destination, glyph, info);
         row.Children.Add(destination);
         var route = RouteBadge(rule.Via);
         route.MaxWidth = 134;
         Grid.SetColumn(route, 1);
         row.Children.Add(route);
         Grid.SetColumn(actions, 2);
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
-        actions.Margin = new Thickness(0, 0, BorderMetrics.EndIcon(BorderMetrics.DetailInset), 0);
         row.Children.Add(actions);
         var entry = new Border
         {
             BorderBrush = Paint("Line"),
             BorderThickness = BorderMetrics.Top,
-            Padding = new Thickness(BorderMetrics.DetailInset, 8, 0, 9),
+            Padding = new Thickness(BorderMetrics.InlineInset(depth), 8, 0, 9),
             Child = row,
             Background = Brushes.Transparent,
         };

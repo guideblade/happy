@@ -150,9 +150,12 @@ internal sealed class TrafficMonitor : IDisposable
         bool paused
     )
     {
+        if (line.Length > 16384)
+            return null;
+        var fields = line.Split('\t');
         if (
-            line.Length > 16384
-            || line.Split('\t')
+            fields.Length > 9
+            || fields
                 is not [
                     var stamp,
                     var network,
@@ -162,7 +165,9 @@ internal sealed class TrafficMonitor : IDisposable
                     var path,
                     var via,
                     var fallback,
+                    ..,
                 ]
+            || (fields.Length == 9 && (fields[8].Length > 68 || !Rule.ValidAccount(fields[8])))
             || !long.TryParse(stamp, out long tick)
             || tick < 0
             || network is not ("tcp" or "udp")
@@ -182,6 +187,15 @@ internal sealed class TrafficMonitor : IDisposable
             return null;
         var seen = DateTimeOffset.UtcNow.AddMilliseconds(-Math.Max(0, age));
         var app = owners.Identify(network, source, target, path, seen, tick);
+        // A short-lived process may already be gone. Trust the router's
+        // account only for the exact same executable, never over a token.
+        if (
+            fields.Length == 9
+            && app.UserSid == null
+            && path.Length != 0
+            && path.Equals(app.Path, StringComparison.OrdinalIgnoreCase)
+        )
+            app = app with { UserSid = fields[8] };
         // Keep the original IP tuple for Windows. Use the recovered hostname
         // only for the display and comparison against domain rules.
         var destination = domain == "" ? target : $"{domain}:{remote.Port}";

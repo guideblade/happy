@@ -49,7 +49,7 @@
     <GradientStop Offset="1" Color="#3A2B23" />
   </LinearGradientBrush>
   <Style x:Key="SettingsRow" TargetType="Grid">
-    <Setter Property="Margin" Value="18,15" />
+    <Setter Property="Margin" Value="{x:Static local:BorderMetrics.SettingsRowMargin}" />
   </Style>
   <Style x:Key="SettingsHeading" TargetType="StackPanel">
     <Setter Property="Orientation" Value="Horizontal" />
@@ -260,6 +260,41 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <!-- Keep the disclosure and content in one native ExpandCollapse control.
+       Only the header is clickable. The divider sits outside its hover surface. -->
+  <Style x:Key="Accordion" TargetType="Expander">
+    <Setter Property="Focusable" Value="False" />
+    <Setter Property="Foreground" Value="{StaticResource Ink}" />
+    <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Expander">
+          <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+            <DockPanel>
+              <ToggleButton x:Name="HeaderSite" DockPanel.Dock="Top" Style="{StaticResource Interactive}"
+                            BorderThickness="0" ClickMode="Press" KeyboardNavigation.AcceptsReturn="True"
+                            Height="{x:Static local:BorderMetrics.AccordionHeaderHeight}"
+                            local:Hover.Kind="Row" Content="{TemplateBinding Header}"
+                            AutomationProperties.Name="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}"
+                            IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="Transparent">
+                      <ContentPresenter VerticalAlignment="Center" />
+                    </Border>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <local:AccordionBody x:Name="ExpandSite" IsOpen="{TemplateBinding IsExpanded}"
+                                   BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{x:Static local:BorderMetrics.Top}">
+                <ContentPresenter />
+              </local:AccordionBody>
+            </DockPanel>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="InputHint" TargetType="TextBlock">
     <Setter Property="Foreground" Value="#9999A4" />
     <Setter Property="Margin" Value="14,0" />
@@ -284,6 +319,47 @@
   <Style x:Key="NavigationFlat" TargetType="Button" BasedOn="{StaticResource Flat}">
     <Setter Property="ClickMode" Value="Press" />
   </Style>
+  <Style x:Key="SettingsIconButton" TargetType="Button" BasedOn="{StaticResource NavigationFlat}">
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Width" Value="36" />
+    <Setter Property="Height" Value="36" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+  </Style>
+  <!-- Keep the icon's slot fixed. The wider keycap uses the space around it. -->
+  <Style x:Key="SidebarIcon" TargetType="Control">
+    <Setter Property="Width" Value="16" />
+    <Setter Property="Height" Value="16" />
+    <Setter Property="Focusable" Value="False" />
+    <Setter Property="IsHitTestVisible" Value="False" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Control">
+          <Grid>
+            <Path x:Name="Icon" Style="{StaticResource Glyph}" Width="16" Height="16" Visibility="Collapsed"
+                  Data="{Binding Tag,RelativeSource={RelativeSource AncestorType=Button}}" />
+            <local:SmoothBorder x:Name="Cap" Margin="-2" Background="#2B2B30" CornerRadius="6">
+              <TextBlock x:Name="ShortcutText" Text="{Binding (local:Shell.SidebarKey),RelativeSource={RelativeSource AncestorType=Button}}"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="11" />
+            </local:SmoothBorder>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger SourceName="ShortcutText" Property="Text" Value="`">
+              <Setter TargetName="ShortcutText" Property="Foreground" Value="#BCBBC6" />
+              <Setter TargetName="ShortcutText" Property="FontSize" Value="21" />
+              <Setter TargetName="ShortcutText" Property="Margin" Value="0,5,0,-5" />
+            </Trigger>
+            <Trigger SourceName="ShortcutText" Property="Text" Value="">
+              <Setter TargetName="Icon" Property="Visibility" Value="Visible" />
+              <Setter TargetName="Cap" Property="Visibility" Value="Collapsed" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="Nav" TargetType="Button" BasedOn="{StaticResource NavigationFlat}">
     <Setter Property="Height" Value="36" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />
@@ -294,7 +370,7 @@
       <Setter.Value>
         <DataTemplate>
           <StackPanel Orientation="Horizontal">
-            <Path Style="{StaticResource Glyph}" Width="16" Height="16" Data="{Binding Tag,RelativeSource={RelativeSource AncestorType=Button}}" />
+            <Control Style="{StaticResource SidebarIcon}" />
             <TextBlock Margin="11,0,0,0" Text="{Binding}" />
           </StackPanel>
         </DataTemplate>

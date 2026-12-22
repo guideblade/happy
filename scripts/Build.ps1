@@ -31,12 +31,12 @@ function Test-NativeComponent([string] $Name, [string] $Command) {
 }
 
 $expected = @{
-    'sing-box.exe' = '3B05BED4DCBFCAF2CEA3DE786486D8BCC0354582B104A31DB67C3A7C27FF9B2C'
+    'sing-box.exe' = 'E3C8ADDF51306EE3BEDDF8308325A86CCB6E50D199BD01DD5428DB43809EC97B'
     'xray.exe' = 'D5B558191CCCB1E92A5772B68B8CAB67717B26F634B0F15153215F65AE982A7E'
 }
 foreach ($name in $expected.Keys) {
     if ((Get-ComponentHash $EngineDirectory $name) -ne $expected[$name]) {
-        throw "Unexpected $name checksum. Use the pinned upstream release."
+        throw "Unexpected $name checksum. Run scripts/Get-Engines.ps1."
     }
 }
 

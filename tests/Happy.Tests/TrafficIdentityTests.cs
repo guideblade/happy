@@ -1,15 +1,11 @@
 using System.Buffers.Binary;
+using System.Security.Principal;
+using static Happy.Tests.Tests;
 
 namespace Happy.Tests;
 
 internal static class TrafficIdentityTests
 {
-    static void Expect(bool condition, string name)
-    {
-        if (!condition)
-            throw new InvalidOperationException("Traffic identity: " + name);
-    }
-
     static byte[] Table(params byte[][] rows)
     {
         byte[] bytes = new byte[4 + rows.Sum(x => x.Length)];
@@ -25,12 +21,18 @@ internal static class TrafficIdentityTests
 
     internal static void Run()
     {
+        using var process = Process.GetCurrentProcess();
+        using var identity = WindowsIdentity.GetCurrent();
+        Expect(
+            TrafficOwners.OwnerSid(process.SafeHandle) == identity.User!.Value,
+            "read the account from the verified process handle"
+        );
         var seen = DateTimeOffset.UtcNow;
         const string src = "10.0.0.1:50000",
             dst = "1.2.3.4:443";
         const string engine = @"\\server\share\launcher.exe";
         var fallback = new TrafficIdentity(engine, "launcher", null, null, null);
-        var worker = new TrafficOwners.Image("worker.exe", seen.AddMinutes(-2), 8);
+        var worker = new TrafficOwners.Image("worker.exe", seen.AddMinutes(-2), 8, "S-1-5-18");
         var parent = new TrafficOwners.Image("launcher.exe", seen.AddMinutes(-3), 0);
         TrafficOwners.Image? Lookup(int pid) =>
             pid switch
@@ -87,7 +89,8 @@ internal static class TrafficIdentityTests
             7,
             "launcher.exe",
             8,
-            worker.Started
+            worker.Started,
+            worker.UserSid
         );
         Expect(Resolve() == expected, "prefer exact socket owner over launcher");
         Expect(Resolve(remote: "1.2.3.4:80") == fallback, "remote port");

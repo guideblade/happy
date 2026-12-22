@@ -36,6 +36,7 @@ public sealed class LogTimeline : FrameworkElement
     IReadOnlyList<LogLevel> activity = [];
     PlotCurves? curves;
     IReadOnlyList<DateTimeOffset> landmarks = [];
+    IReadOnlyList<LogAppUpdate> updates = [];
     internal event Action<DateTimeOffset?, DateTimeOffset?>? Selected;
     internal event Action? ViewChanged;
     static readonly int[] Spans = [1, 2, 5, 10, 15, 30, 60];
@@ -82,7 +83,10 @@ public sealed class LogTimeline : FrameworkElement
                 value.ToLocalTime().ToString("G", DisplayCulture);
             var anchor = Plot.marker ?? Plot.latest;
             if (Plot.second is not { } tip)
-                return Format(anchor);
+            {
+                var update = Plot.NearestEvent(anchor).Update;
+                return update == null ? Format(anchor) : update.Label + " · " + Format(update.At);
+            }
             return anchor <= tip
                 ? $"{Format(anchor)} – {Format(tip)}"
                 : $"{Format(tip)} – {Format(anchor)}";
@@ -169,6 +173,7 @@ public sealed class LogTimeline : FrameworkElement
         activity = [];
         curves = null;
         landmarks = [];
+        updates = [];
         EndDrag();
         marker = second = right = null;
         BeginAnimation(PanProgressProperty, null);
@@ -241,6 +246,7 @@ public sealed class LogTimeline : FrameworkElement
             activity = levels;
         }
         landmarks = history.Landmarks;
+        updates = history.Updates;
         SetView(right);
         if (peer != null && oldMaximum != peer.Maximum)
             peer.RaisePropertyChangedEvent(
@@ -406,17 +412,34 @@ public sealed class LogTimeline : FrameworkElement
         InvalidateVisual();
     }
 
-    internal DateTimeOffset? HoveredLandmark =>
-        hover is { } fraction
-            ? landmarks
-                .Where(t =>
-                    t >= Start
-                    && t <= End
-                    && Math.Abs((t - TimeAt(fraction)) / Span * WidthOfPlot) <= 7
-                )
-                .Select(t => (DateTimeOffset?)t)
-                .MinBy(t => Math.Abs((t!.Value - TimeAt(fraction)).Ticks))
-            : null;
+    (DateTimeOffset? Time, LogAppUpdate? Update) NearestEvent(DateTimeOffset time)
+    {
+        double distance = 7;
+        DateTimeOffset? nearest = null;
+        LogAppUpdate? update = null;
+        void Consider(DateTimeOffset at, LogAppUpdate? item)
+        {
+            if (at < Start || at > End)
+                return;
+            double pixels = Math.Abs((at - time) / Span * WidthOfPlot);
+            if (pixels > distance)
+                return;
+            distance = pixels;
+            nearest = at;
+            update = item;
+        }
+        foreach (var at in landmarks)
+            Consider(at, null);
+        foreach (var item in updates)
+            Consider(item.At, item);
+        return (nearest, update);
+    }
+
+    (DateTimeOffset? Time, LogAppUpdate? Update) HoveredEvent =>
+        hover is { } fraction ? NearestEvent(TimeAt(fraction)) : default;
+
+    internal DateTimeOffset? HoveredLandmark => HoveredEvent.Time;
+    internal LogAppUpdate? HoveredUpdate => HoveredEvent.Update;
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
@@ -701,6 +724,22 @@ public sealed class LogTimeline : FrameworkElement
             dc.DrawRoundedRectangle(muted, null, new Rect(x - 3, bottom - 3, 6, 6), 1, 1);
             dc.Pop();
         }
+        // Updates share the neutral guide, with an up arrow in place of the diamond.
+        foreach (var update in updates)
+        {
+            if (update.At < Start || update.At > End)
+                continue;
+            double x = X(update.At);
+            Line(landmark, x, top, x, bottom - 8);
+            var arrow = new Pen((Brush)FindResource("Ink"), 1.7)
+            {
+                StartLineCap = PenLineCap.Round,
+                EndLineCap = PenLineCap.Round,
+            };
+            Line(arrow, x, bottom - 5, x, bottom + 4);
+            Line(arrow, x - 4, bottom - 1, x, bottom - 5);
+            Line(arrow, x + 4, bottom - 1, x, bottom - 5);
+        }
         void DrawMarker(DateTimeOffset selected)
         {
             if (selected < Start || selected > End)
@@ -725,14 +764,14 @@ public sealed class LogTimeline : FrameworkElement
         DrawMarker(selected);
         if (hover is { } fraction && !IsMouseCaptured)
         {
-            var applied = HoveredLandmark;
-            var time = applied ?? TimeAt(fraction);
+            var (at, update) = HoveredEvent;
+            var time = at ?? TimeAt(fraction);
             double x = X(time);
-            if (!applied.HasValue)
+            if (!at.HasValue)
                 Line(new Pen(muted, 1), x, top, x, bottom);
             var text = time.ToLocalTime().ToString("HH:mm");
-            if (applied.HasValue)
-                text = Tr("Rules applied") + " · " + text;
+            if (at.HasValue)
+                text = (update?.Label ?? Tr("Rules applied")) + " · " + text;
             var label = Label(text, (Brush)FindResource("Ink"));
             double w = label.Width + 14;
             double left = Math.Clamp(x - w / 2, 0, Math.Max(0, ActualWidth - w));

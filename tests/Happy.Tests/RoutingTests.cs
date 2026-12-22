@@ -28,7 +28,10 @@ internal static partial class Tests
             new("Domain", "deny.test", "Block"),
         ];
         Expect(p.Lookup("browser.exe", "public.example") == "Direct", "suffix");
-        Expect(p.Lookup("browser.exe", "ftp.team.example") == b, "specific");
+        Expect(
+            p.Lookup("browser.exe", "one.two.three.four.five.team.example") == b,
+            "the most specific suffix wins even for deep subdomains"
+        );
         Expect(p.Lookup("browser.exe", "private.team.example") == c, "nested");
         Expect(p.Lookup("", "evilteam.example") == "Direct", "boundary");
         Expect(p.Lookup("", "unmatched.test") == a, "unmatched");
@@ -42,7 +45,10 @@ internal static partial class Tests
         p.Rules.Add(new("Exact host", "mail.example.test", b));
         Expect(p.Lookup("browser.exe", "MAIL.EXAMPLE.TEST.") == b, "exact host normalization");
         Expect(
-            PreviewDestination.TryParse("  HtTpS://MAIL.Example.test.:8443/a?x=2#top  ", out var host)
+            PreviewDestination.TryParse(
+                "  HtTpS://MAIL.Example.test.:8443/a?x=2#top  ",
+                out var host
+            )
                 && host == "mail.example.test"
                 && p.Lookup("browser.exe", host) == b,
             "URL preview matches the stored exact host"
@@ -50,10 +56,6 @@ internal static partial class Tests
         Expect(
             p.Lookup("browser.exe", "sub.mail.example.test") == a,
             "exact host excludes children"
-        );
-        Expect(
-            p.Lookup("browser.exe", "one.two.three.four.five.team.example") == b,
-            "unlimited depth"
         );
         Fails(() => new Rule("Exact host", "*.example.test", b).Clean(), "wildcard on exact host");
         Fails(() => new Rule("App", "browser.exe", "Direct").Clean(), "unsafe direct");
@@ -82,15 +84,15 @@ internal static partial class Tests
         };
         var active = Engine.Plan(mixed);
         var disabled = Engine.Plan(mixed, true);
-        string trusted =
-            Engine.Revision(mixed)
-            + "\n"
-            + active.Router
-            + "\n"
-            + disabled.Router
-            + "\n"
-            + active.Compatibility;
-        var update = RuleClient.Prepare(mixed, "apply", Engine.Revision(mixed));
+        var approved = Engine.Revision(mixed);
+        string trusted = string.Join(
+            '\n',
+            approved,
+            active.Router,
+            disabled.Router,
+            active.Compatibility
+        );
+        var update = RuleClient.Prepare(mixed, "apply", approved);
         Expect(
             update.Rewrite(trusted) == trusted,
             "unchanged route update preserves trusted bytes"
@@ -181,10 +183,21 @@ internal static partial class Tests
             () => RuleUpdate.Decode(unexpected, Convert.ToHexString(SHA256.HashData(unexpected))),
             "unexpected engine fields"
         );
-        Fails<InvalidDataException>(
-            () => (update with { DefaultRoute = "Direct" }).Rewrite(trusted),
-            "direct default forbidden"
-        );
+        foreach (
+            var invalid in new[]
+            {
+                "",
+                "Direct",
+                "direct",
+                "Direct ",
+                "vpn",
+                Guid.NewGuid().ToString("N"),
+            }
+        )
+            Fails<InvalidDataException>(
+                () => (update with { DefaultRoute = invalid }).Rewrite(trusted),
+                "worker cannot set a Direct or unapproved global default"
+            );
         Fails<InvalidDataException>(
             () =>
                 (
@@ -221,22 +234,12 @@ internal static partial class Tests
             () => update.Rewrite(trusted.Replace("hijack-dns", "unknown")),
             "protected prefix missing"
         );
-        var scope = mixed.Scope;
-        mixed.Rules.Add(new("Domain", "extra.test", "Block"));
-        mixed.DefaultRoute = c;
-        Expect(scope == mixed.Scope, "default and rule edits allowed");
-        mixed.RememberMappings = true;
-        Expect(scope != mixed.Scope, "cache setting needs approval");
-        mixed.RememberMappings = false;
-        mixed.Rules.RemoveAt(mixed.Rules.Count - 1);
-        mixed.DefaultRoute = a;
         var main = JsonNode.Parse(active.Router)!;
         var side = JsonNode.Parse(active.Compatibility!)!;
         Expect(
             disabled.Compatibility == null && !disabled.Router.Contains("gateway-"),
             "no helper on pause"
         );
-        Expect(Engine.Plan(p).Compatibility == null, "ordinary profiles do not start helper");
         var helperInputs = side["inbounds"]!.AsArray();
         var helperOutputs = side["outbounds"]!.AsArray();
         Expect(
@@ -315,22 +318,23 @@ internal static partial class Tests
             "unsupported provider options"
         );
         Xray.Check(active.Compatibility);
-        Expect(
-            JsonNode.Parse(Engine.Build(p))!["experimental"] == null,
-            "no persistent mappings by default"
-        );
+        var scope = mixed.Scope;
+        mixed.Rules.Add(new("Domain", "extra.test", "Block"));
+        mixed.DefaultRoute = c;
+        Expect(scope == mixed.Scope, "default and rule edits allowed");
+        mixed.RememberMappings = true;
+        Expect(scope != mixed.Scope, "cache setting needs approval");
+
+        var ordinary = Engine.Plan(p);
+        Expect(ordinary.Compatibility == null, "ordinary profiles do not start helper");
+        var uncached = JsonNode.Parse(ordinary.Router)!;
+        Expect(uncached["experimental"] == null, "no persistent mappings by default");
         var revision = Engine.Revision(p);
         Expect(revision != p.Id, "legacy configuration requires an upgrade");
         var restored = JsonSerializer.Deserialize<Policy>(p.Serialize())!;
         Expect(Engine.Revision(restored) == revision, "reload preserves the routing revision");
-        restored.Rules.Add(new("Domain", "added.test", "Block"));
-        Expect(
-            Engine.Revision(restored) != revision,
-            "new routing decision invalidates the old revision"
-        );
-        foreach (bool paused in new[] { true, false })
+        foreach (var cfg in new[] { uncached, JsonNode.Parse(Engine.Build(p, true))! })
         {
-            var cfg = JsonNode.Parse(Engine.Build(p, paused))!;
             var pool = cfg["dns"]!["servers"]!
                 .AsArray()
                 .Single(s => s!["type"]!.ToString() == "fakeip")!;

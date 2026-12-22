@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-Extracts only the pinned Windows x64 executables and notices.
+Builds the pinned Windows router and extracts the compatibility engine and notices.
 Pass -ArchiveDirectory for an offline build using the original release archives.
 #>
 [CmdletBinding()]
@@ -47,7 +47,6 @@ $router = @{
     Url = 'https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-windows-amd64.zip'
     Sha256 = '51FE912F6B357ACA1863A747E9E521603C922FDC1557EECBEF5F1271186C76F1'
     Entries = @{
-        'sing-box-1.14.9-windows-amd64/sing-box.exe' = 'sing-box.exe'
         'sing-box-1.14.9-windows-amd64/LICENSE' = 'LICENSE-sing-box.txt'
     }
 }
@@ -62,3 +61,9 @@ $compatibility = @{
 }
 Expand-EngineRelease @router
 Expand-EngineRelease @compatibility
+$binary = Join-Path $Destination 'sing-box.exe'
+if (!(Test-Path -LiteralPath $binary) -or
+    (Get-FileHash -LiteralPath $binary).Hash -ne 'E3C8ADDF51306EE3BEDDF8308325A86CCB6E50D199BD01DD5428DB43809EC97B') {
+    pwsh -NoProfile -File "$PSScriptRoot/../src/Router/Build.ps1" -OutputFile $binary
+    if ($LASTEXITCODE) { throw 'Failed to build the Windows router.' }
+}

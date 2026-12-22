@@ -14,7 +14,8 @@ static class RuleClient
             previous,
             Engine.Revision(p),
             p.DefaultRoute,
-            p.EffectiveRules().ToArray()
+            p.EffectiveRules().ToArray(),
+            p.UserDefaults.Count == 0 ? null : new(p.UserDefaults)
         );
 
     internal static async Task<int> Send(RuleUpdate request, Func<string, int> command)
@@ -82,8 +83,14 @@ static class RuleClient
 
     internal static async Task<bool> TryUpdate(Policy saved, string operation)
     {
-        if (!Machine.RulesEnabled)
+        if (saved.HasDirectDefault || !Machine.RulesEnabled)
             return false;
+        if (Machine.MissingScopedRouter(saved))
+        {
+            if (operation == "stage")
+                return false; // Power will provision the router with Windows approval.
+            throw new Exception(Machine.ScopedUpdateMessage);
+        }
         if (PolicyStore.Load().Id != saved.Id)
             throw new Exception("Saved settings have changed. Reopen this window before applying.");
         var state = Machine.State();

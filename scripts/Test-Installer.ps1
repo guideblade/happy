@@ -12,10 +12,15 @@ if ($HostedRunner) {
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:HAPPY_RUNNER -ne 'github-hosted') {
         throw 'The production install test requires a disposable hosted runner.'
     }
-    $app = Join-Path $env:LOCALAPPDATA 'Programs\RouteLock'
+    $app = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Happy'
+    $legacy = Join-Path $env:LOCALAPPDATA 'Programs\RouteLock'
+    $registration = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Happy.Windows.x64_is1'
+    if ((Test-Path -LiteralPath $legacy) -or (Test-Path -LiteralPath $registration)) {
+        throw 'Expected a clean Windows installation.'
+    }
     $settings = Join-Path $env:LOCALAPPDATA 'RouteLock'
     if (Test-Path -LiteralPath $settings) { throw 'Expected an empty user profile' }
-    $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Happy'
+    $menu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Happy'
 } else {
     $app = Join-Path $Fixture 'app'
     $menu = Join-Path $Fixture 'menu'
@@ -58,6 +63,12 @@ foreach ($pass in 'install','repair') {
     } else {
         Invoke-SetupTest $Setup $options
     }
+    if ($HostedRunner) {
+        $location = Get-ItemPropertyValue -LiteralPath $registration -Name InstallLocation
+        if ($location.TrimEnd('\') -ne $app -or (Test-Path -LiteralPath $legacy)) {
+            throw 'Expected a machine-wide installation only.'
+        }
+    }
     foreach ($file in $expected) {
         $copy = Join-Path $app $file.Name
         if ((Get-FileHash -LiteralPath $copy).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
@@ -78,5 +89,11 @@ foreach ($pass in 'install','repair') {
 Invoke-SetupTest (Join-Path $app 'unins000.exe') @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
 if ((Test-Path -LiteralPath (Join-Path $app 'Happy.exe')) -or (Get-ChildItem -LiteralPath $menu -Filter '*.lnk' -ErrorAction SilentlyContinue)) {
     throw 'Uninstall left Happy or its shortcuts behind.'
+}
+if ($HostedRunner) {
+    if (Test-Path -LiteralPath $registration) { throw 'Machine uninstall registration remains.' }
+    if ((Get-Content -LiteralPath "$settings\accent.txt" -Raw) -ne '#25B7F5') {
+        throw 'Uninstall changed user settings.'
+    }
 }
 Write-Host 'Verified uninstall.'

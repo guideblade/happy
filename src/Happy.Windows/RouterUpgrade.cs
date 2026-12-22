@@ -79,6 +79,8 @@ static partial class Machine
         string sid = Path.Combine(Private, "logs.sid");
         var before = State();
         bool paused = before.State == "DIRECT";
+        bool Pending() =>
+            NeedsRouterUpdate() || (HasObserver() && !ScopedRouterReady(userDefaults: true));
         bool Stable()
         {
             var now = State();
@@ -114,16 +116,27 @@ static partial class Machine
 
         try
         {
-            if (!Stable() || !NeedsRouterUpdate() || !StoredRevisionMatches(before.Rev))
+            if (!Stable() || !Pending() || !StoredRevisionMatches(before.Rev))
                 return Unchanged;
             var config = ObserverConfig(before.Rev);
             File.Copy(Path.Combine(Engine.Here, "Guard.exe"), helper);
             Engine.Verify(helper, Native.Hash);
             using var files = new RouterFiles();
             files.Stage(Guard, File.ReadAllBytes(helper));
+            void StageComponent(string name, string hash) =>
+                files.StageComponent(
+                    Path.Combine(Engine.Here, name),
+                    Path.Combine(Private, name),
+                    hash
+                );
+            StageComponent(Engine.CoreName, Engine.Hash);
+            if (RulesEnabled)
+                foreach (var pair in RuleHashes.Files)
+                    StageComponent(pair.Key, pair.Value);
             files.Stage(sid, Encoding.ASCII.GetBytes(requester));
             files.Stage(Config, config);
-            if (!Control("upgrade-check") || !Stable() || !NeedsRouterUpdate())
+            files.Stage(ReadyFile, Encoding.ASCII.GetBytes(Engine.Hash));
+            if (!Control("upgrade-check") || !Stable() || !Pending())
                 return Unchanged;
             return files.Activate(() => Control("upgrade-stop"), Restart);
         }
@@ -145,7 +158,14 @@ static partial class Machine
         readonly List<(string Path, string Next, string? Backup)> files = [];
         bool retain;
 
-        internal void Stage(string path, byte[] bytes)
+        internal void StageComponent(string source, string path, string hash)
+        {
+            var temp = Prepare(path);
+            File.Copy(source, temp);
+            Engine.Verify(temp, hash);
+        }
+
+        string Prepare(string path)
         {
             var temp = path + "." + Guid.NewGuid().ToString("N");
             string? backup = File.Exists(path) ? temp + ".previous" : null;
@@ -154,6 +174,12 @@ static partial class Machine
             files.Add((path, temp, backup));
             if (backup != null)
                 File.Copy(path, backup);
+            return temp;
+        }
+
+        internal void Stage(string path, byte[] bytes)
+        {
+            var temp = Prepare(path);
             using var stream = new FileStream(
                 temp,
                 FileMode.CreateNew,

@@ -266,8 +266,27 @@ public sealed class Hover
                 outline.TranslatePoint(new Point(), AdornedElement),
                 outline.RenderSize
             );
-            if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0)
+            // Paint the interior, including its padding. A row can gain or lose
+            // a divider when filtering changes which row is first.
+            var edge = outline switch
+            {
+                Border border => border.BorderThickness,
+                Control control => control.BorderThickness,
+                _ => default,
+            };
+            if (rect.Width <= edge.Left + edge.Right || rect.Height <= edge.Top + edge.Bottom)
                 return;
+            // Uniform rounded frames use the same inset curve as SmoothBorder.
+            double inset = 0;
+            if (kind is (HoverKind.Item or HoverKind.Check) && edge == new Thickness(edge.Left))
+                inset = edge.Left;
+            else if (edge != default)
+                rect = new Rect(
+                    rect.Left + edge.Left,
+                    rect.Top + edge.Top,
+                    rect.Width - edge.Left - edge.Right,
+                    rect.Height - edge.Top - edge.Bottom
+                );
             if (kind == HoverKind.Swatch)
             {
                 double r = (Math.Min(rect.Width, rect.Height) - SwatchRing.Thickness) / 2;
@@ -275,7 +294,7 @@ public sealed class Hover
                     dc.DrawEllipse(
                         null,
                         SwatchRing,
-                        new Point(rect.Width / 2, rect.Height / 2),
+                        new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2),
                         r,
                         r
                     );
@@ -286,7 +305,7 @@ public sealed class Hover
                 dc.DrawGeometry(
                     Fill,
                     null,
-                    SmoothBorder.Outline(rect, BorderMetrics.OutlineRadius(outline))
+                    SmoothBorder.Outline(rect, BorderMetrics.OutlineRadius(outline), inset)
                 );
                 return;
             }

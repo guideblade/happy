@@ -121,6 +121,18 @@ static class RuleHost
                 return RuleUpdate.Invalid;
         if (File.ReadAllText(Path.Combine(Folder, "rules.scope")) != request.Scope)
             return RuleUpdate.ScopeChanged;
+        // Legacy routers accept the user matcher syntax but never resolve a
+        // Windows SID. Check the provisioned image before staging or applying.
+        if (
+            request.UserDefaults is { Count: > 0 }
+            || request.Rules.Any(rule => rule.UserSid != null)
+        )
+        {
+            using var core = File.OpenRead(Path.Combine(Folder, "sing-box.exe"));
+            var installed = Convert.ToHexString(SHA256.HashData(core));
+            if (File.ReadAllText(Path.Combine(Root, "ready.txt")) != installed)
+                return RuleUpdate.Invalid;
+        }
         var state = Status();
         bool stage = request.Operation == "stage";
         if (

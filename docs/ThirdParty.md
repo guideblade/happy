@@ -4,7 +4,7 @@ The MIT license in LICENSE applies to Happy's original code. The following compo
 
 | Component | Distribution and notices |
 | --- | --- |
-| [sing-box v1.14.9](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9) | Unmodified standalone engine. See LICENSE-sing-box.txt and GPL-3.0.txt. [Source for this version](https://github.com/SagerNet/sing-box/tree/v1.14.9) |
+| [sing-box v1.14.9](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9) | Happy’s modified Windows build reads process owner SIDs, reports them separately from paths and avoids stale socket ownership. See LICENSE-sing-box.txt and GPL-3.0.txt. [Upstream source](https://github.com/SagerNet/sing-box/tree/v1.14.9) and [Happy changes and build instructions](../src/Router/Build.ps1). |
 | [Xray-core v26.10.31](https://github.com/XTLS/Xray-core/releases/tag/v26.10.31) | Unmodified standalone engine. See LICENSE-Xray.txt (MPL 2.0) and LICENSE-Wintun.txt. [Source for this version](https://github.com/XTLS/Xray-core/tree/v26.10.31) |
 | [Cal Sans](https://github.com/calcom/sans), [SN Pro](https://fonts.google.com/specimen/SN+Pro), [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | SIL Open Font License. Full texts are embedded in Happy and available in Settings → Licenses. |
 | [Twemoji 17.0.3](https://github.com/jdecked/twemoji/tree/v17.0.3/assets/72x72) | Unchanged flag images by Twitter and the Twemoji contributors, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). |

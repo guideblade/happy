@@ -5,6 +5,69 @@ namespace Happy.Tests;
 
 internal static partial class Tests
 {
+    static void CheckUpdateReceipts(string home, DateTimeOffset now)
+    {
+        var logs = Path.Combine(home, "Logs");
+        var current = new Version(1, 2, 0);
+        string Receipt(DateTimeOffset at, string versions = "1.1.0|1.2.0") =>
+            FormattableString.Invariant($"{at.ToFileTime()}|{versions}");
+        LogAppUpdate[] Reopen()
+        {
+            using var archive = new LogArchive(logs);
+            var recording = archive
+                .ReadAsync(DateTimeOffset.MinValue, DateTimeOffset.MaxValue)
+                .GetAwaiter()
+                .GetResult();
+            Expect(!recording.Incomplete, "imported update recordings are readable");
+            return recording.Updates;
+        }
+
+        new RecordingSettings(LogMode.Manual, 15).Save(home);
+        LogAppUpdate.Import(home, Receipt(now.AddMinutes(-45)), current, now);
+        Expect(!Directory.Exists(logs), "manual recording creates no logs at editor startup");
+
+        new RecordingSettings(LogMode.Always, 15).Save(home);
+        LogRetention.Save(home, 30);
+        foreach (
+            var invalid in new[]
+            {
+                "bad|1.1.0|1.2.0",
+                Receipt(now.AddMinutes(-4), "1.1.0|1.1.1"),
+                Receipt(now.AddMinutes(-3), "1.3.0|1.2.0"),
+                Receipt(now.AddMinutes(1)),
+                Receipt(now.AddMinutes(-31)),
+            }
+        )
+            LogAppUpdate.Import(home, invalid, current, now);
+        Expect(
+            Reopen().Length == 0,
+            "malformed, mismatched, downgrade, future and expired receipts are ignored"
+        );
+
+        var receipt = Receipt(now);
+        LogAppUpdate.Import(home, receipt, current, now);
+        LogAppUpdate.Import(home, receipt, current, now);
+        Expect(
+            Reopen().Single() == new LogAppUpdate(now, "1.1.0", "1.2.0"),
+            "repeated startup imports the installation once"
+        );
+        using (var archive = new LogArchive(logs))
+            archive.Expire(now.AddMinutes(1));
+        var later = now.AddMinutes(31);
+        LogRetention.Save(home, 0);
+        LogAppUpdate.Import(home, receipt, current, later);
+        Expect(Reopen().Length == 0, "extending retention cannot resurrect an expired update");
+
+        var next = Receipt(later, "1.2.0|1.2.1");
+        var upgraded = new Version(1, 2, 1);
+        LogAppUpdate.Import(home, next, upgraded, later);
+        Expect(Reopen().Single().At == later, "a subsequent update still records");
+        using (var archive = new LogArchive(logs))
+            Expect(archive.ClearAsync().GetAwaiter().GetResult(), "clear the imported update");
+        LogAppUpdate.Import(home, next, upgraded, later);
+        Expect(Reopen().Length == 0, "restarting after deletion cannot recreate a cleared update");
+    }
+
     static void TestLogArchive()
     {
         var temp = Directory.CreateTempSubdirectory("happy-log-archive-");
@@ -29,7 +92,9 @@ internal static partial class Tests
                 timing.Save(temp.FullName);
                 var loaded = RecordingSettings.Load(temp.FullName);
                 Expect(
-                    loaded == timing && loaded.EffectiveDelay == (mode == LogMode.Always ? RecordingSettings.Never : delay),
+                    loaded == timing
+                        && loaded.EffectiveDelay
+                            == (mode == LogMode.Always ? RecordingSettings.Never : delay),
                     $"saved and effective recording schedule after restart for {timing}"
                 );
             }
@@ -69,6 +134,7 @@ internal static partial class Tests
                 new DateTime(2026, 2, 10, 12, 0, 0, DateTimeKind.Local)
             );
             var earlier = boundary.AddTicks(-1);
+            CheckUpdateReceipts(Path.Combine(temp.FullName, "Receipts"), boundary);
             var cutoff = boundary.AddMinutes(15);
             const string vpn = "00000000000040008000000000000001";
             var names = new Dictionary<string, string>
@@ -79,7 +145,15 @@ internal static partial class Tests
             TrafficEntry Sample(DateTimeOffset seen) =>
                 new(
                     seen.ToUniversalTime(),
-                    new(SampleApplication, "Example", 42, null, null, boundary.AddHours(-1)),
+                    new(
+                        SampleApplication,
+                        "Example",
+                        42,
+                        null,
+                        null,
+                        boundary.AddHours(-1),
+                        "S-1-5-18"
+                    ),
                     SampleApplication,
                     "tcp",
                     "example.test:443",
@@ -156,8 +230,14 @@ internal static partial class Tests
                 "record the rule application landmark"
             );
 
-            using (archive = new LogArchive(Path.Combine(temp.FullName, "Ranges")))
+            var ranges = Path.Combine(temp.FullName, "Ranges");
+            var hourFile = Path.Combine(ranges, Path.GetRelativePath(root, path));
+            var updateFile = Path.ChangeExtension(hourFile, "updates.jsonl");
+            var update = new LogAppUpdate(boundary, "1.1.0", "1.2.0");
+            var rebuild = new LogAppUpdate(cutoff, "1.2.0", "1.2.0");
+            using (archive = new LogArchive(ranges))
             {
+                archive.AppUpdated(update);
                 archive.Applied(boundary);
                 Expect(
                     archive.ReadAsync(cutoff, cutoff).GetAwaiter().GetResult().Landmarks.Length
@@ -165,10 +245,70 @@ internal static partial class Tests
                     "initial request can exclude an earlier marker"
                 );
                 archive.Applied(cutoff);
+                archive.AppUpdated(rebuild);
                 Expect(
                     archive.ReadAsync(cutoff, cutoff).GetAwaiter().GetResult().Landmarks.Single()
                         == cutoff,
                     "a subsequent read sees appends to the same hour"
+                );
+                var exited = Sample(cutoff);
+                var account = exited.App with
+                {
+                    Pid = null,
+                    Started = null,
+                    UserSid = "S-1-5-21-1-2-3-1001",
+                };
+                archive.Append([exited with { App = account }]);
+                var reopened = archive.ReadAsync(cutoff, cutoff).GetAwaiter().GetResult();
+                Expect(
+                    !reopened.Incomplete && reopened.Entries.Single().App == account,
+                    "restore a router-confirmed account after the process has exited"
+                );
+                Expect(
+                    reopened.Updates.Single() == rebuild && reopened.Landmarks.Single() == cutoff,
+                    "same-version updates and rule changes remain distinct at the same instant"
+                );
+                var updates = File.ReadAllLines(updateFile);
+                using var savedUpdate = JsonDocument.Parse(updates[0]);
+                Expect(
+                    savedUpdate.RootElement.GetProperty("type").GetString() == "app-update"
+                        && savedUpdate.RootElement.EnumerateObject().Count() == 5
+                        && File.ReadAllLines(hourFile).Length == 3,
+                    "update metadata stays out of older editors' connection and rule files"
+                );
+                archive.Expire(cutoff);
+                var retained = archive.ReadAsync(boundary, cutoff).GetAwaiter().GetResult();
+                Expect(
+                    !retained.Incomplete
+                        && retained.Updates.Single() == rebuild
+                        && File.ReadAllLines(updateFile).Single() == updates[1],
+                    "expiry preserves the update exactly at the cutoff"
+                );
+                Expect(
+                    archive.ClearAsync().GetAwaiter().GetResult()
+                        && !File.Exists(updateFile)
+                        && !File.Exists(hourFile),
+                    "deleting recordings also removes app updates"
+                );
+                var invalid = JsonNode.Parse(updates[0])!;
+                invalid["previous"] = "1.1.0+private";
+                File.WriteAllLines(
+                    updateFile,
+                    new[] { invalid.ToJsonString(), updates[0], lines[2] }
+                );
+                var damagedUpdates = archive
+                    .ReadAsync(boundary, cutoff.AddTicks(1))
+                    .GetAwaiter()
+                    .GetResult();
+                Expect(
+                    damagedUpdates.Incomplete
+                        && damagedUpdates.Updates.Single() == update
+                        && damagedUpdates.Landmarks.Length == 0,
+                    "invalid versions and misplaced rule rows do not hide valid app updates"
+                );
+                Expect(
+                    !archive.ClearAsync().GetAwaiter().GetResult() && File.Exists(updateFile),
+                    "refuse to delete a mixed update file"
                 );
             }
             var otherHour = FileAt(boundary.AddHours(1));
@@ -177,6 +317,7 @@ internal static partial class Tests
             var legacy = JsonNode.Parse(lines[0])!.AsObject();
             legacy.Remove("name");
             legacy.Remove("started");
+            legacy.Remove("userSid");
             legacy.Remove("routeName");
             legacy["routerPath"] = "Background task";
             legacy["destination"] = "[2001:db8::1]:443";
@@ -195,6 +336,7 @@ internal static partial class Tests
                     Invalid("schema", "unrelated"),
                     Invalid("pid", 0),
                     Invalid("pid", -1),
+                    Invalid("userSid", "untrusted-name"),
                     Invalid("pid", 1L << 40),
                     Invalid("path", @"..\relative.exe"),
                     Invalid("path", @"C:\Apps\..\example.exe"),
@@ -219,7 +361,8 @@ internal static partial class Tests
                     result.Incomplete
                         && !archive.Failed
                         && result.Entries.Length == 2
-                        && result.Entries[0].App is { Name: "player", Pid: 42, Started: null }
+                        && result.Entries[0].App
+                            is { Name: "player", Pid: 42, Started: null, UserSid: null }
                         && result.Entries[0].EnginePath == "Background task"
                         && result.Entries[1].App.Name == "Example"
                         && result.Landmarks.Single() == cutoff.AddTicks(1),

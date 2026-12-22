@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
 namespace Happy.Platform;
@@ -7,18 +8,23 @@ namespace Happy.Platform;
 // One instance per background log reader. Never consult configured apps or routing rules.
 internal sealed class TrafficOwners
 {
-    internal sealed record Image(string Path, DateTimeOffset Started, int Parent);
+    internal sealed record Image(
+        string Path,
+        DateTimeOffset Started,
+        int Parent,
+        string? UserSid = null
+    );
 
     readonly Func<bool, bool, byte[]?, byte[]> table;
-    readonly Func<int, Image?> image;
+    readonly Func<int, Image?>? image;
     readonly Func<long> clock;
 
     public TrafficOwners()
-        : this(ReadTable, ReadImage) { }
+        : this(ReadTable, null) { }
 
     internal TrafficOwners(
         Func<bool, bool, byte[]?, byte[]> table,
-        Func<int, Image?> image,
+        Func<int, Image?>? image,
         Func<long>? clock = null
     )
     {
@@ -79,7 +85,7 @@ internal sealed class TrafficOwners
             }
 
             int pid = Owner(snapshot.Bytes, v6, local, remote);
-            if (pid <= 0 || TryImage(pid) is not { } app || app.Started > seen)
+            if (pid <= 0 || TryImage(pid, owner: true) is not { } app || app.Started > seen)
                 return fallback;
 
             // A parent PID can refer to a different, newer process after the launcher exits.
@@ -92,7 +98,8 @@ internal sealed class TrafficOwners
                 pid,
                 parent?.Path,
                 parent == null ? null : app.Parent,
-                app.Started
+                app.Started,
+                app.UserSid
             );
         }
         catch (Exception e) when (LookupFailed(e))
@@ -102,11 +109,11 @@ internal sealed class TrafficOwners
     }
 
     // An inaccessible launcher doesn't invalidate the socket owner.
-    Image? TryImage(int pid)
+    Image? TryImage(int pid, bool owner = false)
     {
         try
         {
-            return image(pid);
+            return image == null ? ReadImage(pid, owner) : image(pid);
         }
         catch (Exception e) when (LookupFailed(e))
         {
@@ -291,7 +298,33 @@ internal sealed class TrafficOwners
         IntPtr returned
     );
 
-    static Image? ReadImage(int pid)
+    [DllImport("advapi32.dll")]
+    static extern bool OpenProcessToken(
+        SafeProcessHandle process,
+        uint access,
+        out SafeAccessTokenHandle token
+    );
+
+    // Use the same handle as the path and creation time. Never infer the
+    // owner from a profile directory or from the account running Happy.
+    internal static string? OwnerSid(SafeProcessHandle process)
+    {
+        try
+        {
+            if (!OpenProcessToken(process, 0x0008, out var token)) // TOKEN_QUERY
+                return null;
+            using (token)
+            using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+                return identity.User?.Value;
+        }
+        catch (Exception e)
+            when (LookupFailed(e) || e is System.Security.SecurityException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    static Image? ReadImage(int pid, bool owner)
     {
         using var process = OpenProcess(0x1000, false, pid); // QUERY_LIMITED_INFORMATION
         if (
@@ -315,6 +348,11 @@ internal sealed class TrafficOwners
             ) == 0
         )
             parent = (int)info.Parent;
-        return new(path.ToString(), DateTimeOffset.FromFileTime(created), parent);
+        return new(
+            path.ToString(),
+            DateTimeOffset.FromFileTime(created),
+            parent,
+            owner ? OwnerSid(process) : null
+        );
     }
 }

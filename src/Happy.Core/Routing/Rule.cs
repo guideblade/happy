@@ -5,8 +5,34 @@ using System.Text.RegularExpressions;
 
 namespace Happy.Core;
 
-public record Rule(string Type, string Match, string Via)
+public record Rule(
+    string Type,
+    string Match,
+    string Via,
+    [property: System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    )]
+        string? UserSid = null
+)
 {
+    // Keep existing global membership keys and policy revisions stable.
+    internal string Key() => (UserSid == null ? "" : UserSid + "/") + Type + ":" + Match;
+
+    internal static bool ValidAccount(string sid)
+    {
+        var parts = sid.Split('-');
+        return parts.Length == 8
+            && parts[0] == "S"
+            && parts[1] == "1"
+            && (parts[2], parts[3]) is ("5", "21") or ("12", "1")
+            && parts
+                .Skip(4)
+                .All(p =>
+                    uint.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+                    && value.ToString(CultureInfo.InvariantCulture) == p
+                );
+    }
+
     public static string Domain(string name)
     {
         string n = name.Trim().TrimEnd('.').ToLowerInvariant();
@@ -56,6 +82,8 @@ public record Rule(string Type, string Match, string Via)
 
     public Rule Clean()
     {
+        if (UserSid != null && (UserSid.Length > 68 || !ValidAccount(UserSid)))
+            throw new Exception("Choose a Windows account.");
         string v = Match.Trim();
         if (Via is not ("Direct" or "Block") && !Guid.TryParseExact(Via, "N", out _))
             throw new Exception("Choose a route.");
@@ -88,8 +116,18 @@ public record Rule(string Type, string Match, string Via)
             default:
                 throw new Exception("Unknown rule type.");
         }
-        return new(Type, v, Via);
+        return this with { Match = v };
     }
+
+    // Rank is serialized by existing policies. Keep it stable. Destination
+    // rules still precede applications, with account overrides in each tier.
+    internal int Priority =>
+        Rank
+        + (
+            UserSid == null ? 0
+            : Type == "App" ? 10
+            : 4000
+        );
 
     public int Rank =>
         Type switch
@@ -100,8 +138,10 @@ public record Rule(string Type, string Match, string Via)
             _ => Path.IsPathFullyQualified(Match) ? 101 : 100,
         };
 
-    public bool Fits(string app, string host)
+    public bool Fits(string app, string host, string? userSid = null)
     {
+        if (UserSid != null && UserSid != userSid)
+            return false;
         if (Type == "App")
             return Match.Equals(
                 Path.IsPathFullyQualified(Match) ? app : Path.GetFileName(app),

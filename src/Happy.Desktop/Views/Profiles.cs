@@ -7,38 +7,64 @@ namespace Happy.Desktop;
 
 public partial class Shell
 {
-    void SelectDefault(object sender, RoutedEventArgs e)
+    void SelectDefault(object sender, RoutedEventArgs e) => EditDefaultRoute(AppScope.Global);
+
+    static string DirectDefaultNotice(bool global) =>
+        global
+            ? Tr(
+                "Unmatched traffic uses your regular internet connection without a VPN, even when Happy can’t identify the Windows account. Sites can see your public IP address."
+            )
+            : Tr(
+                "When Happy identifies this Windows account, unmatched traffic bypasses the VPN. Sites can see your public IP address."
+            );
+
+    void EditDefaultRoute(AppScope scope)
     {
         if (busy)
             return;
-        if (policy.Profiles.Count == 0)
-        {
-            ChooseSource();
-            return;
-        }
-        var (w, box) = Dialog(Tr("Default route"));
+        bool global = scope == AppScope.Global;
+        var (w, box) = Dialog(
+            global ? Tr("Default route") : Tr("Default route · ") + ScopeLabel(scope)
+        );
         var options = policy
             .Names.OrderBy(x => x.Value, StringComparer.CurrentCultureIgnoreCase)
+            .Append(new KeyValuePair<string, string>("Direct", Tr("Direct  ·  no VPN")))
             .Append(new KeyValuePair<string, string>("Block", Tr("Block unmatched traffic")))
             .ToList();
+        if (!global)
+            options.Insert(
+                0,
+                new("", Tr("Use Global") + " · " + RouteLabel(policy, policy.DefaultRoute))
+            );
+        var current = global
+            ? policy.DefaultRoute
+            : policy.UserDefaults.GetValueOrDefault(scope.Id, "");
         var choice = new ChoiceBox
         {
             ItemsSource = options,
             SelectedValuePath = "Key",
             Style = Theme("NamedChoice"),
-            SelectedValue = policy.DefaultRoute,
+            SelectedValue = current,
         };
         Field(box, "DefaultRoute", Tr("When no routing rule matches"), choice);
         var help = new TextBlock { Style = Theme("Fine"), Margin = new Thickness(0, 10, 0, 0) };
         void Explain()
         {
-            bool block = choice.SelectedValue as string == "Block";
-            help.Foreground = block ? Color("#F7BF81") : Paint("Muted");
-            help.Text = block
-                ? Tr("Only explicit rules can connect. Everything else stays offline.")
-                : Tr(
+            var selected = choice.SelectedValue as string;
+            bool direct = selected == "Direct" || selected == "" && policy.DefaultRoute == "Direct";
+            help.Foreground = direct || selected == "Block" ? Color("#F7BF81") : Paint("Muted");
+            var inherit = Tr("This account follows the global default whenever it changes.");
+            help.Text = selected switch
+            {
+                _ when direct => (selected == "" ? inherit + " " : "")
+                    + DirectDefaultNotice(global),
+                "" => inherit,
+                "Block" => Tr("Unmatched traffic using this default stays offline."),
+                null => Tr("Select a default route."),
+                _ => Tr(
                     "Unmatched apps and sites use this VPN. If it fails, their traffic stays blocked."
-                );
+                ),
+            };
         }
         choice.SelectionChanged += (_, _) => Explain();
         Explain();
@@ -50,8 +76,16 @@ public partial class Shell
             {
                 if (choice.SelectedValue is not string route)
                     throw new Exception(Tr("Select a default route."));
-                if (route != policy.DefaultRoute)
-                    Change(q => q.DefaultRoute = route);
+                if (route != current)
+                    Change(q =>
+                    {
+                        if (global)
+                            q.DefaultRoute = route;
+                        else if (route == "")
+                            q.UserDefaults.Remove(scope.Id);
+                        else
+                            q.UserDefaults[scope.Id] = route;
+                    });
             },
             Tr("Save default")
         );
