@@ -12,6 +12,12 @@ internal static class ReleaseNotes
     internal static readonly ReleaseNote[] History =
     [
         new(
+            new Version(1, 2, 1),
+            "All Windows accounts on this PC now share VPNs and routing rules. You can still set exceptions for each account.",
+            "Happy warns you when a server repeatedly fails connection checks and suggests a matching replacement when available.",
+            "Happy explains why Windows needs administrator approval before you connect or apply changes."
+        ),
+        new(
             new Version(1, 2, 0),
             "Happy now installs once for all Windows users on this PC.",
             "Filter apps by installation scope and set routing rules for individual Windows accounts.",

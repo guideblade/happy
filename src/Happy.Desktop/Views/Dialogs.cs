@@ -171,7 +171,13 @@ public partial class Shell
         box.Children.Add(row ?? control);
     }
 
-    void Finish(EditorDialog w, StackPanel box, Action save, string label = "Save")
+    void Finish(
+        EditorDialog w,
+        StackPanel box,
+        Action save,
+        string label = "Save",
+        Action<Button>? configure = null
+    )
     {
         var warning = new TextBlock
         {
@@ -189,25 +195,25 @@ public partial class Shell
         var cancel = Btn(Tr("Cancel"), w.Close);
         cancel.IsCancel = true;
         actions.Children.Add(cancel);
-        actions.Children.Add(
-            Btn(
-                Tr(label),
-                () =>
+        var submit = Btn(
+            Tr(label),
+            () =>
+            {
+                try
                 {
-                    try
-                    {
-                        save();
-                        w.Close();
-                    }
-                    catch (Exception ex)
-                    {
-                        warning.Text = Problem(ex.Message);
-                        warning.Visibility = Visibility.Visible;
-                    }
-                },
-                true
-            )
+                    save();
+                    w.Close();
+                }
+                catch (Exception ex)
+                {
+                    warning.Text = Problem(ex.Message);
+                    warning.Visibility = Visibility.Visible;
+                }
+            },
+            true
         );
+        configure?.Invoke(submit);
+        actions.Children.Add(submit);
         box.Children.Add(actions);
         w.ShowDialog();
     }

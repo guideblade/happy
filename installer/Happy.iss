@@ -59,6 +59,12 @@ en.RuntimeNote=Setup includes Microsoft .NET 10 Desktop Runtime and will install
 ru.RuntimeNote=При необходимости будет установлена среда Microsoft .NET 10 Desktop Runtime из комплекта поставки.
 en.BackupFailed=Setup could not back up your Happy settings. Check disk space and folder permissions, then try again.
 ru.BackupFailed=Не удалось создать резервную копию настроек Happy. Проверьте свободное место и права доступа к папке, затем повторите попытку.
+en.ShareRouting=Share this account’s Happy routes and rules with everyone on this PC?%n%nAll current and future Windows users on this PC will be able to view and change the shared rules, VPN credentials and subscription links. Other accounts’ old settings will not be merged.
+ru.ShareRouting=Сделать маршруты и правила Happy этой учётной записи общими для всех на этом компьютере?%n%nВсе нынешние и будущие пользователи Windows на этом компьютере смогут просматривать и изменять общие правила, данные доступа к VPN и ссылки на подписки. Старые настройки других учётных записей не будут объединены.
+en.SharingRequired=Setup needs permission to share routing settings and VPN credentials. Run Happy Setup interactively from the account that owns the routing settings.
+ru.SharingRequired=Для установки нужно разрешить общий доступ к настройкам маршрутизации и данным доступа к VPN. Запустите установку Happy вручную из учётной записи, в которой сохранены нужные настройки.
+en.RoutingFailed=Setup could not prepare the shared routing settings. If Happy is connected, run Setup from the Windows account whose saved settings match the active connection. Check disk space and folder permissions before retrying.
+ru.RoutingFailed=Не удалось подготовить общие настройки маршрутизации. Если Happy подключён, запустите установку из учётной записи Windows, в которой сохранены настройки активного подключения. Проверьте свободное место и права доступа к папке.
 en.UnsafeFolder=Choose a regular installation folder without redirected paths.
 ru.UnsafeFolder=Выберите обычную папку без перенаправления.
 en.Unlock=Happy Emergency Unlock
@@ -261,10 +267,61 @@ begin
     Result := Result + NewLine + NewLine + CustomMessage('RuntimeNote');
 end;
 
+#ifndef FixtureDir
+function PrepareRouting(const Stage: String): String;
+var
+  Shared, Pending, Helper, Consent: String;
+  Code: Integer;
+begin
+  Shared := ExpandConstant('{commonpf64}\Happy Routing');
+  Pending := Stage + '\Routing';
+  Helper := Stage + '\Happy.exe';
+  Result := CustomMessage('UnsafeFolder');
+  if Redirected(Shared) or FileExists(Shared) then
+    Exit;
+  if DirExists(Shared) then
+  begin
+    Result := '';
+    Exit;
+  end;
+
+  Result := CustomMessage('SharingRequired');
+  Consent := ExpandConstant('{param:SHAREROUTING|}');
+  if not (WizardSilent and (CompareText(Consent, 'yes') = 0)) then
+  begin
+    { Older editors pass /VERYSILENT /SUPPRESSMSGBOXES with their PID.
+      Keep this one-time decision visible. An unattended install without an
+      editor or explicit request for a prompt must fail closed. }
+    if WizardSilent and (CompareText(Consent, 'ask') <> 0) and
+        (StrToIntDef(ExpandConstant('{param:HAPPYPID|0}'), 0) <= 0) then
+      Exit;
+    if MsgBox(CustomMessage('ShareRouting'), mbConfirmation,
+        MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+      Exit;
+  end;
+
+  { Create the ACL as administrator, then read the original user's encrypted
+    settings as that user. Publish the whole directory once, without merging. }
+  Result := CustomMessage('RoutingFailed');
+  if not Exec(Helper, '--prepare-routing', Stage, SW_HIDE, ewWaitUntilTerminated, Code)
+      or (Code <> 0) then
+    Exit;
+  if not ExecAsOriginalUser(Helper, '--import-routing', Stage, SW_HIDE, ewWaitUntilTerminated, Code)
+      or (Code <> 0) then
+    Exit;
+  if Redirected(Pending) or not FileExists(Pending + '\policy.bin')
+      or Redirected(Pending + '\policy.bin') or not FileExists(Pending + '\installation.bin')
+      or Redirected(Pending + '\installation.bin') then
+    Exit;
+  if RenameFile(Pending, Shared) then
+    Result := '';
+end;
+#endif
+
 { The original user may not have access to an administrator's temp directory.
   Stage the incoming helper in a fresh machine-protected folder, then run it
   under the original account. Never launch a previous user-writable copy. }
-function BackupSettings: Boolean;
+function BackupSettings: String;
 #ifndef FixtureDir
 var
   Code, I: Integer;
@@ -273,9 +330,9 @@ var
 #endif
 begin
 #ifdef FixtureDir
-  Result := True;
+  Result := '';
 #else
-  Result := False;
+  Result := CustomMessage('BackupFailed');
   Stage := ExpandConstant('{commonpf64}\Happy-Setup-') + IntToStr(Random(1000000000));
   if not CreateDir(Stage) then
     Exit;
@@ -293,8 +350,9 @@ begin
       if not CopyFile(ExpandConstant('{tmp}\') + Files[I], Stage + '\' + Files[I], True) then
         Exit;
     end;
-    Result := ExecAsOriginalUser(Stage + '\Happy.exe', '--backup-before-install',
-      Stage, SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+    if ExecAsOriginalUser(Stage + '\Happy.exe', '--backup-before-install',
+        Stage, SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+      Result := PrepareRouting(Stage);
   finally
     for I := 0 to GetArrayLength(Files) - 1 do
       DeleteFile(Stage + '\' + Files[I]);
@@ -336,8 +394,7 @@ begin
       Result := '';
   end;
   if Result = '' then
-    if not BackupSettings then
-      Result := CustomMessage('BackupFailed');
+    Result := BackupSettings;
 end;
 
 function InitializeUninstall: Boolean;

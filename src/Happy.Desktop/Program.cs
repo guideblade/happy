@@ -9,6 +9,29 @@ static class Program
     {
         if (args is ["--migrate-install"])
             return LegacyInstall.Migrate() ? 0 : 1;
+        if (args is ["--prepare-routing"] or ["--import-routing"])
+        {
+            try
+            {
+                var folder = Path.Combine(AppContext.BaseDirectory, "Routing");
+                if (args[0] == "--prepare-routing")
+                    PolicyStore.Prepare(folder);
+                else
+                {
+                    var status = Machine.State();
+                    PolicyStore.Migrate(
+                        folder,
+                        PolicyStore.Home,
+                        status.Mode is "NEW" or "OFF" or "IDLE" ? null : status.Rev
+                    );
+                }
+                return 0;
+            }
+            catch
+            {
+                return 1;
+            }
+        }
         if (args is ["--backup-before-install"])
         {
             try

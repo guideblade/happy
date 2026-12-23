@@ -95,6 +95,7 @@ internal static partial class Tests
         RunSuite("Release history", TestReleaseNotes);
         RunSuite("Subscription revisions", TestSubscriptionRevisions);
         RunSuite("User backups", TestUserBackups);
+        RunSuite("Shared routing policy", TestSharedPolicy);
         RunSuite("Session time", TestSessionTime);
         RunSuite("Interface motion", TestMotion);
         RunSuite("Embedded view", TestSublevel);

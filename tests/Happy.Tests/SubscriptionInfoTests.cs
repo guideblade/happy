@@ -35,11 +35,16 @@ internal static partial class Tests
             message.Headers.RetryAfter = new(TimeSpan.FromSeconds(seconds));
             return message;
         }
-        static Subscription Fetch(SubscriptionHandler handler)
+        static Subscription Fetch(SubscriptionHandler handler, Func<bool>? routeReady = null)
         {
             using var client = new HttpClient(handler);
             return Subscription
-                .Download(client, new Uri("https://example.test/servers"), false)
+                .Download(
+                    client,
+                    new Uri("https://example.test/servers"),
+                    false,
+                    routeReady: routeReady
+                )
                 .GetAwaiter()
                 .GetResult();
         }
@@ -52,6 +57,15 @@ internal static partial class Tests
             "503 retry loads the successful response"
         );
         var persistent = new SubscriptionHandler(Busy(0), Busy(0));
+        var changed = new SubscriptionHandler(Busy(0));
+        var cancelled = Fails<ProviderNotice>(
+            () => Fetch(changed, () => changed.Requests == 0),
+            "route lost during retry"
+        );
+        Expect(
+            changed.Requests == 1 && !cancelled.ConnectionFailed,
+            "never resend after losing the selected route"
+        );
         var failure = Fails<ProviderNotice>(() => Fetch(persistent), "persistent 503");
         Expect(persistent.Requests == 2 && failure.Message.Contains("503"), "at most one retry");
         var later = new SubscriptionHandler(Busy(90));
@@ -63,6 +77,14 @@ internal static partial class Tests
         Fails<DeviceRequired>(() => Fetch(registration), "device consent comes before a retry");
         var forbidden = new SubscriptionHandler(new HttpResponseMessage(HttpStatusCode.Forbidden));
         Fails<HttpRequestException>(() => Fetch(forbidden), "do not retry access errors");
+        var redirect = new HttpResponseMessage(HttpStatusCode.Redirect);
+        redirect.Headers.Location = new Uri("https://example.test:8443/servers");
+        var changedPort = new SubscriptionHandler(redirect);
+        Fails<InvalidDataException>(
+            () => Fetch(changedPort),
+            "never forward a subscription to another origin"
+        );
+        Expect(changedPort.Requests == 1, "a redirected port gets no request");
         var transient = new SubscriptionHandler(
             new HttpResponseMessage { Content = new StringContent(server) }
         )

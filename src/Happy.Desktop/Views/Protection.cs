@@ -271,6 +271,7 @@ public partial class Shell
         RefreshSession(bannerMode, ready && !checking, paused && !checking, directDefault);
         DefaultButton.IsEnabled = !busy;
         ObservePingConnection(s.Mode, s.State, s.Rev);
+        ObserveRouteTimeouts(s.Totals?.Timeout);
         TrackConnection(s.Mode, s.State, s.Rev);
         bool ruleAccess = controls && Machine.RulesEnabled;
         ControlInfo.Text = controls
@@ -303,6 +304,39 @@ public partial class Shell
         Unlock.IsEnabled = !idle && !busy && File.Exists(Path.Combine(Machine.Root, "Guard.exe"));
     }
 
+    bool ConfirmPowerApproval(Machine.PowerApproval reason) =>
+        Ask(
+            reason switch
+            {
+                Machine.PowerApproval.ChangedSettings => Tr(
+                    "The saved settings differ from those last approved. If you changed VPN servers while Happy was off, Windows needs administrator approval for the new server when you reconnect."
+                ),
+                Machine.PowerApproval.RouterUpdate => Tr(
+                    "Happy needs to update the router on this PC before connecting. Windows will ask for administrator approval."
+                ),
+                _ => Tr(
+                    "Windows will ask an administrator to allow Happy to turn on routing for this PC."
+                ),
+            },
+            Tr("Turn on")
+        );
+
+    bool ConfirmApplyApproval(bool scopeChanged) =>
+        Ask(
+            policy.HasDirectDefault
+                    ? Tr(
+                        "Using Direct as a default route requires administrator approval. Traffic without a matching rule can bypass the VPN. Connections may briefly drop."
+                    )
+                : scopeChanged
+                    ? Tr(
+                        "The previous approval does not cover these changes. Switching VPN servers or changing routes or the address cache requires administrator approval. Connections may briefly drop."
+                    )
+                : Tr(
+                    "Windows will ask for administrator approval to apply the saved routing settings on this PC. Connections may briefly drop."
+                ),
+            Tr("Apply changes")
+        );
+
     async Task Run(string action)
     {
         if (busy)
@@ -319,6 +353,17 @@ public partial class Shell
         try
         {
             Refresh();
+            if (
+                action
+                    is "on"
+                        or "trial"
+                        or "apply"
+                        or "dns-update"
+                        or "rule-controls"
+                        or "router-update"
+                && PolicyStore.HasChanged(policy)
+            )
+                throw new IOException(PolicyStore.ChangedMessage);
             if (Machine.Routine(action))
             {
                 Say(
@@ -330,9 +375,18 @@ public partial class Shell
                         _ => Tr("Resuming VPNs…"),
                     }
                 );
-                await Machine.Power(action, id, controls, () =>
-                    Say(Tr("Approve the Windows prompt to continue with the saved settings."))
-                );
+                bool Confirm(Machine.PowerApproval reason)
+                {
+                    if (action == "on" && !ConfirmPowerApproval(reason))
+                        return false;
+                    Say(Tr("Approve the Windows prompt to continue with the saved settings."));
+                    return true;
+                }
+                if (!await Machine.Power(action, id, controls, Confirm))
+                {
+                    Motion.Dismiss(MessageBoxBar);
+                    return;
+                }
                 Say(
                     action switch
                     {
@@ -376,11 +430,9 @@ public partial class Shell
                     scopeChanged = true;
                 }
             }
-            string approval = scopeChanged
-                ? Tr(
-                    "A route, server or cache setting changed. Windows requires administrator approval."
-                )
-                : Tr("Waiting for Windows administrator approval…");
+            if (action == "apply" && !ConfirmApplyApproval(scopeChanged))
+                return;
+            string approval = Tr("Waiting for Windows administrator approval…");
             Say(
                 action == "dns-update"
                     ? Tr(

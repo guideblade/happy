@@ -10,7 +10,112 @@ internal static partial class Tests
     static void TestServerPing()
     {
         CheckNetworkTools();
+        CheckRouteHealth();
         ServerPingLoopback().GetAwaiter().GetResult();
+    }
+
+    static void CheckRouteHealth()
+    {
+        Expect(
+            RouteHealth.Applied("ON", "READY", "current", "current")
+                && !RouteHealth.Applied("ON", "DIRECT", "current", "current")
+                && !RouteHealth.Applied("OFF", "READY", "current", "current")
+                && !RouteHealth.Applied("ON", "READY", "old", "current"),
+            "only probe a connected router with the selected configuration applied"
+        );
+        const string saved =
+            "vless://00000000-0000-4000-8000-000000000001@one.example.com:443?security=tls#London";
+        string replacement = saved.Replace("one.example", "two.example");
+        var original = Subscription.Parse(saved);
+        Subscription Refresh(string text) =>
+            Subscription.Parse(text).RefreshCatalog(original, saved);
+        var changed = Refresh(replacement);
+        var anonymous = saved.Split('#')[0];
+        var reordered = Subscription
+            .Parse(replacement.Split('#')[0])
+            .RefreshCatalog(Subscription.Parse(anonymous), anonymous);
+        Expect(
+            Shell.SuggestedServer(reordered, anonymous) == null,
+            "do not identify a server by list position"
+        );
+        Expect(
+            Shell.SuggestedServer(changed, saved)?.Data == replacement
+                && changed.Selected(saved) == null
+                && changed.RoutingBaseline?.Selected(saved) != null,
+            "a unique namesake is a suggestion only"
+        );
+        Expect(
+            Shell.SuggestedServer(
+                Refresh(replacement + "\n" + replacement.Replace("two.", "three.")),
+                saved
+            ) == null
+                && Shell.SuggestedServer(Refresh(replacement.Replace("London", "Paris")), saved)
+                    == null
+                && Shell.SuggestedServer(Refresh(saved.Replace("London", "Paris")), saved) == null,
+            "ambiguous or missing names and harmless renames never suggest a replacement"
+        );
+        var policy = new Policy();
+        string main = policy.Put(null, "Main", saved);
+        string other = policy.Put(null, "Other", replacement);
+        policy.Feeds[main] = changed;
+        policy.Feeds[other] = Subscription.Parse(replacement);
+        policy.Rules.Add(new("Domain", "test.example", other));
+        policy.SetRouteGroupEnabled(other, false, null);
+        Expect(
+            RouteHealth.Active(policy).SequenceEqual([main]),
+            "skip unused subscriptions and disabled rules"
+        );
+        policy.SetRouteGroupEnabled(other, true, null);
+        Expect(
+            RouteHealth.Active(policy).Contains(other),
+            "include subscriptions used by enabled rules"
+        );
+
+        var now = DateTimeOffset.UnixEpoch;
+        var timeouts = new RouteTimeouts();
+        bool Trigger(uint? total, int seconds) => timeouts.Observe(total, now.AddSeconds(seconds));
+        Expect(
+            !Trigger(50, 0)
+                && !Trigger(51, 1)
+                && !Trigger(52, 40)
+                && !Trigger(53, 62)
+                && Trigger(54, 65)
+                && !Trigger(60, 66)
+                && !Trigger(null, 950)
+                && !Trigger(100, 970)
+                && Trigger(103, 971),
+            "only fresh timeout bursts trigger a default-route check after the cooldown"
+        );
+        var state = new RouteHealth(saved);
+        state.Catalog(original, now);
+        Expect(state.Due == null, "no routine health checks on a matching catalog");
+        state.Catalog(changed, now);
+        Expect(state.Due > now, "a changed server schedules one delayed check");
+        state.Observe(new(TimeSpan.FromMilliseconds(90)), now.AddSeconds(10));
+        state.Catalog(changed, now.AddMinutes(1));
+        Expect(state.Due == null, "rendering the same catalog cannot restart checks");
+
+        void Fail(int seconds) =>
+            state.Observe(new(null, ServerPing.Failure.TimedOut), now.AddSeconds(seconds));
+        Fail(90);
+        Fail(91);
+        Fail(120);
+        Expect(
+            !state.Failing && state.Due == now.AddSeconds(150),
+            "rapid clicks cannot establish repeated failure"
+        );
+        state.Observe(new(null, ServerPing.Failure.Offline), now.AddSeconds(150));
+        Expect(!state.Failing && state.Due == null, "a local outage stops confirmation");
+        Fail(180);
+        Expect(!state.Failing, "do not carry failures across a local outage");
+        Fail(210);
+        Fail(240);
+        Expect(state.Failing && state.Due == null, "three spaced failures warn and stop probing");
+        state.Observe(new(TimeSpan.FromMilliseconds(75)), now.AddSeconds(241));
+        Expect(!state.Failing && state.Due == null, "successful retry clears the warning");
+        state.Request(now.AddMinutes(5));
+        state.Reset();
+        Expect(state.Due == null, "disconnect cancels pending probes");
     }
 
     sealed class BatchReport(int size) : IProgress<(int Index, ServerPing.Result Result)>
@@ -125,12 +230,17 @@ internal static partial class Tests
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         cancel.CancelAfter(TimeSpan.FromSeconds(8));
         using var incoming = await server.AcceptTcpClientAsync(cancel.Token);
+        return await ReadHello(incoming, cancel.Token);
+    }
+
+    static async Task<string> ReadHello(TcpClient incoming, CancellationToken token)
+    {
         var stream = incoming.GetStream();
         byte[] header = new byte[5];
-        await stream.ReadExactlyAsync(header, cancel.Token);
+        await stream.ReadExactlyAsync(header, token);
         Expect(header[0] == 22, "latency request starts a TLS handshake");
         byte[] record = new byte[(header[3] << 8) + header[4]];
-        await stream.ReadExactlyAsync(record, cancel.Token);
+        await stream.ReadExactlyAsync(record, token);
         return Encoding.ASCII.GetString(record);
     }
 
@@ -160,8 +270,10 @@ internal static partial class Tests
         }
         using var first = new TcpListener(IPAddress.Loopback, 0);
         using var second = new TcpListener(IPAddress.Loopback, 0);
+        using var approved = new TcpListener(IPAddress.Loopback, 0);
         first.Start();
         second.Start();
+        approved.Start();
         int port = ((IPEndPoint)first.LocalEndpoint).Port;
         int otherPort = ((IPEndPoint)second.LocalEndpoint).Port;
         string Payload(int number) =>
@@ -219,6 +331,11 @@ internal static partial class Tests
             input["listen"]!.ToString() == "127.0.0.1" && input["users"]!.AsArray().Count == 4,
             "only an authenticated loopback socket"
         );
+        // Only the authenticated gateway knows this test port. A direct dial
+        // or a feed-alternative login would reach the original second listener.
+        var selectedUser = PingGateway.User(Profile.Parse(another, other));
+        var selectedRule = rules.Single(x => x!["auth_user"]?.ToString() == selectedUser)!;
+        selectedRule["override_port"] = ((IPEndPoint)approved.LocalEndpoint).Port;
         using var process = await LoopbackProbe.StartEngine(router);
         try
         {
@@ -333,6 +450,36 @@ internal static partial class Tests
                     throw new Exception("cancelled probe unexpectedly succeeded");
                 }
                 catch (OperationCanceledException e) when (e.CancellationToken == check.Token) { }
+            }
+            // Keep the alternate VPN peer open until cancellation. The
+            // provider request must not use the default profile or real DNS.
+            using (var refresh = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                refresh.CancelAfter(TimeSpan.FromSeconds(8));
+                var attempt = Subscription.FetchVia(
+                    "https://provider.invalid:8443/subscription?access=private-token",
+                    false,
+                    other,
+                    another,
+                    gateway,
+                    refresh.Token
+                );
+                using var connection = await approved.AcceptTcpClientAsync(refresh.Token);
+                var hello = await ReadHello(connection, refresh.Token);
+                Expect(
+                    hello.Contains("ping.test")
+                        && !hello.Contains("private-token")
+                        && !first.Pending()
+                        && !second.Pending(),
+                    "subscription refresh uses the selected VPN's authenticated gateway route"
+                );
+                refresh.Cancel();
+                try
+                {
+                    await attempt;
+                    throw new Exception("cancelled subscription refresh unexpectedly succeeded");
+                }
+                catch (OperationCanceledException e) when (e.CancellationToken == refresh.Token) { }
             }
             first.Stop();
             Expect(

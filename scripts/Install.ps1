@@ -15,7 +15,7 @@ $file = Get-Item -LiteralPath $Setup
 if ($file.Name -notmatch '^Happy-Setup-\d+\.\d+\.\d+-x64\.exe$' -or $file.PSIsContainer) {
     throw 'Expected a Happy x64 installer.'
 }
-$options = '/SILENT','/NORESTART','/SP-'
+$options = '/SILENT','/NORESTART','/SP-','/SHAREROUTING=ask'
 if ($Launch) { $options += '/HAPPYUPDATE=restart' }
 $process = Start-Process -FilePath $file.FullName -ArgumentList $options -PassThru
 $process.WaitForExit()

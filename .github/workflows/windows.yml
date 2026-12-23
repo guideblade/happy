@@ -135,6 +135,8 @@ jobs:
             echo
             echo "Download **$file** for Windows x64. It includes the .NET 10 Desktop Runtime."
             echo
+            echo "All Windows accounts on this PC can now read and edit the same routes, VPN credentials and rules. Account exceptions still apply. Upgrade from the account that owns your active configuration. Setup asks before sharing it."
+            echo
             echo "On first launch, choose **Add route** and import a subscription or single server. Happy starts disconnected."
             echo
             echo "For a manual update, exit Happy from the tray. Your VPN can stay connected. The installer is unsigned."

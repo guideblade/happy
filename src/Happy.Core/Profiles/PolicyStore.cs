@@ -1,3 +1,6 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
+
 namespace Happy.Core;
 
 internal static class PolicyStore
@@ -6,44 +9,98 @@ internal static class PolicyStore
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "RouteLock"
     );
-    public static readonly string FileName = Path.Combine(Home, "policy.bin");
 
-    public static Policy Load()
+    internal const string ChangedMessage = SharedPolicy.ChangedMessage;
+    internal static readonly string SharedHome = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+        "Happy Routing"
+    );
+
+    public static Policy Load() => SharedPolicy.Load(SharedHome);
+
+    internal static bool HasChanged(Policy current) => SharedPolicy.HasChanged(SharedHome, current);
+
+    public static void Save(Policy next, Policy previous) =>
+        SharedPolicy.Save(SharedHome, next, previous);
+
+    // Only data files inherit Modify. Users cannot replace the directory or executables.
+    internal static void Prepare(string folder)
     {
-        if (!File.Exists(FileName))
-            return new();
-        var p = JsonSerializer.Deserialize<Policy>(
-            ProtectedData.Unprotect(
-                File.ReadAllBytes(FileName),
-                null,
-                DataProtectionScope.CurrentUser
+        if (Directory.Exists(folder))
+            throw new IOException();
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var acl = new DirectorySecurity();
+        acl.AddAccessRule(
+            new FileSystemAccessRule(
+                users,
+                FileSystemRights.ReadAndExecute | FileSystemRights.CreateFiles,
+                AccessControlType.Allow
             )
-        )!;
-        p.Validate();
-        return p;
+        );
+        acl.AddAccessRule(
+            new FileSystemAccessRule(
+                users,
+                FileSystemRights.Modify,
+                InheritanceFlags.ObjectInherit,
+                PropagationFlags.InheritOnly,
+                AccessControlType.Allow
+            )
+        );
+        new DirectoryInfo(folder).Create(acl);
     }
 
-    public static void Save(Policy policy)
+    // Import only during Setup. Never fall back to a personal policy on login.
+    internal static void Migrate(string folder, string home, string? activeRevision)
     {
-        policy.Validate();
-        var bytes = policy.Serialize();
+        byte[]? Legacy(string name)
+        {
+            try
+            {
+                return ProtectedData.Unprotect(
+                    File.ReadAllBytes(Path.Combine(home, name)),
+                    null,
+                    DataProtectionScope.CurrentUser
+                );
+            }
+            catch (FileNotFoundException)
+            {
+                return null;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return null;
+            }
+        }
+        var bytes = Legacy("policy.bin");
+        var seed =
+            bytes == null
+                ? new Policy()
+                : JsonSerializer.Deserialize<Policy>(bytes) ?? throw new InvalidDataException();
+        seed.Validate();
+        if (activeRevision != null && activeRevision != Engine.Revision(seed))
+            throw new InvalidOperationException(
+                "Run Setup from the account that owns the active routing policy."
+            );
+        var device = Legacy("installation.bin") ?? RandomNumberGenerator.GetBytes(32);
         try
         {
-            UserBackups.Capture(Home, update: false);
-        }
-        catch (Exception e)
-            when (e
-                    is IOException
-                        or UnauthorizedAccessException
-                        or System.Security.SecurityException
-            )
-        {
-            throw new IOException(
-                "Could not back up your routes. Check disk space and folder permissions.",
-                e
+            if (device.Length != 32)
+                throw new InvalidDataException();
+            using var file = File.Open(
+                Path.Combine(folder, "installation.bin"),
+                FileMode.CreateNew,
+                FileAccess.Write
             );
+            file.Write(ProtectedData.Protect(device, null, DataProtectionScope.LocalMachine));
+            file.Flush(true);
         }
-        Write(FileName, bytes);
+        finally
+        {
+            CryptographicOperations.ZeroMemory(device);
+        }
+        SharedPolicy.Initialize(folder, seed);
+        if (!SharedPolicy.Load(folder).Serialize().SequenceEqual(seed.Serialize()))
+            throw new InvalidDataException();
     }
 
     internal static void Write(string path, byte[] plaintext)

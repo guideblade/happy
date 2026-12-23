@@ -10,41 +10,24 @@ public sealed class DeviceRequired(string host)
     public string Host { get; } = host;
 }
 
-public sealed class ProviderNotice(string message) : Exception(message);
+public sealed class ProviderNotice(string message, bool connectionFailed = false)
+    : Exception(message)
+{
+    internal bool ConnectionFailed { get; } = connectionFailed;
+}
 
 internal static class DeviceRegistration
 {
     // Generate one private seed per local installation. No hardware identifiers are read.
     static byte[] Seed()
     {
-        Directory.CreateDirectory(PolicyStore.Home);
-        string path = Path.Combine(PolicyStore.Home, "installation.bin");
-        if (!File.Exists(path))
-        {
-            var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            byte[] seed = RandomNumberGenerator.GetBytes(32);
-            try
-            {
-                File.WriteAllBytes(
-                    tmp,
-                    ProtectedData.Protect(seed, null, DataProtectionScope.CurrentUser)
-                );
-                try
-                {
-                    File.Move(tmp, path);
-                }
-                catch (IOException) when (File.Exists(path)) { }
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(seed);
-                File.Delete(tmp);
-            }
-        }
+        string path = Path.Combine(PolicyStore.SharedHome, "installation.bin");
+        if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException();
         var stored = ProtectedData.Unprotect(
             File.ReadAllBytes(path),
             null,
-            DataProtectionScope.CurrentUser
+            DataProtectionScope.LocalMachine
         );
         if (stored.Length != 32)
             throw new CryptographicException();
@@ -233,10 +216,32 @@ public class Subscription
         return copy;
     }
 
-    public static async Task<Subscription> Fetch(
+    public static Task<Subscription> Fetch(
         string url,
         bool registered = false,
-        CancellationToken cancellation = default
+        CancellationToken cancellation = default,
+        Func<bool>? routeReady = null
+    ) => Fetch(url, registered, cancellation, null, routeReady);
+
+    internal static Task<Subscription> FetchVia(
+        string url,
+        bool registered,
+        string key,
+        string payload,
+        PingGateway gateway,
+        CancellationToken cancellation
+    )
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        return Fetch(url, registered, cancellation, (key, payload, gateway), null);
+    }
+
+    static async Task<Subscription> Fetch(
+        string url,
+        bool registered,
+        CancellationToken cancellation,
+        (string Key, string Payload, PingGateway Gateway)? via,
+        Func<bool>? routeReady
     )
     {
         var input = url.Trim();
@@ -251,6 +256,21 @@ public class Subscription
             throw new Exception("Enter a provider HTTPS subscription URL.");
         try
         {
+            cancellation.ThrowIfCancellationRequested();
+            // One deadline covers starting the alternate route, redirects,
+            // any retry and reading the entire HTTPS response.
+            using var deadline = via.HasValue
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellation)
+                : null;
+            deadline?.CancelAfter(TimeSpan.FromSeconds(20));
+            var token = deadline?.Token ?? cancellation;
+            using var tunnel = via.HasValue ? new VpnLatency(via.Value.Gateway) : null;
+            var proxy = via is { } route
+                ? await tunnel!
+                    .StartSubscription(route.Key, route.Payload, uri.IdnHost, uri.Port, token)
+                    .ConfigureAwait(false)
+                : null;
+            token.ThrowIfCancellationRequested();
             using var client = new HttpClient(
                 new SocketsHttpHandler
                 {
@@ -258,7 +278,8 @@ public class Subscription
                         SubscriptionInfo.TextHeader(name) ? Encoding.UTF8 : null,
                     AllowAutoRedirect = false,
                     UseCookies = false,
-                    UseProxy = false,
+                    UseProxy = via.HasValue,
+                    Proxy = proxy,
                     AutomaticDecompression = DecompressionMethods.All,
                 }
             )
@@ -269,12 +290,16 @@ public class Subscription
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Happy/0.11");
             if (registered)
                 client.DefaultRequestHeaders.Add("x-hwid", DeviceRegistration.For(uri));
-            var result = await Download(client, uri, registered, cancellation);
+            var result = await Download(client, uri, registered, token, routeReady)
+                .ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
             result.Source = input;
             return result;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
+            if (via.HasValue)
+                throw new OperationCanceledException(cancellation);
             throw;
         }
         catch (DeviceRequired)
@@ -293,11 +318,11 @@ public class Subscription
         }
         catch (OperationCanceledException)
         {
-            throw new ProviderNotice("The subscription request timed out.");
+            throw new ProviderNotice("The subscription request timed out.", true);
         }
         catch (HttpRequestException ex)
         {
-            throw new ProviderNotice(RequestFailure(ex));
+            throw new ProviderNotice(RequestFailure(ex), ex.StatusCode == null);
         }
         catch (FormatException)
         {
@@ -336,13 +361,17 @@ public class Subscription
         HttpClient client,
         Uri uri,
         bool registered,
-        CancellationToken cancellation = default
+        CancellationToken cancellation = default,
+        Func<bool>? routeReady = null
     )
     {
         bool retried = false;
         int redirects = 0;
         while (redirects < 4)
         {
+            // Consent, redirects and retry delays can outlive the applied rule.
+            if (routeReady != null && !routeReady())
+                throw new ProviderNotice("Routing changed. Try refreshing again.");
             HttpResponseMessage response;
             try
             {

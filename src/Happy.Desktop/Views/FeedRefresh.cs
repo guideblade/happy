@@ -49,6 +49,7 @@ public partial class Shell
         {
             var now = DateTime.UtcNow;
             var snapshot = policy;
+            var revision = id;
             var groups = snapshot
                 .Feeds.Where(pair =>
                     pair.Value.Due(now) && now >= nextAttempt.GetValueOrDefault(pair.Key)
@@ -59,6 +60,7 @@ public partial class Shell
                 return;
             var updates = new Dictionary<string, Subscription>();
             var failures = new List<(string Key, string Reason)>();
+            var unreachable = new List<string>();
             foreach (var group in groups)
             {
                 if (Busy() || policy != snapshot)
@@ -96,6 +98,8 @@ public partial class Shell
                         ),
                     };
                     failures.AddRange(group.Select(pair => (pair.Key, reason)));
+                    if (ex is ProviderNotice { ConnectionFailed: true })
+                        unreachable.AddRange(group.Select(pair => pair.Key));
                 }
             }
             if (Busy() || policy != snapshot)
@@ -110,7 +114,12 @@ public partial class Shell
                     background: true
                 );
             foreach (var key in updates.Keys)
+            {
                 nextAttempt.Remove(key);
+                ClearRefreshFailure(key);
+            }
+            foreach (var key in unreachable)
+                OfferRefreshRecovery(key, revision);
             foreach (var (key, _) in failures)
                 nextAttempt[key] = DateTime.UtcNow.AddMinutes(30);
             if (failures.Count > 0)

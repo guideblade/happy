@@ -64,7 +64,9 @@ public partial class Shell
     {
         internal Node Server => server;
         public string Name => server.Name;
+
         public override string ToString() => Name;
+
         public double Milliseconds { get; private set; } = double.PositiveInfinity;
         public string Delay { get; private set; } = "";
         public string Hint { get; private set; } = "";
@@ -147,14 +149,28 @@ public partial class Shell
                     note.Text = PingHint(blocked.Value);
                     return;
                 }
+                var selected = key == null ? null : policy.Profiles[key];
+                bool reportedSelection = false;
                 var progress = new Progress<(int Index, ServerPing.Result Result)>(report =>
                 {
                     if (token.IsCancellationRequested || batch != request)
                         return;
-                    rows[report.Index].Set(report.Result);
+                    var row = rows[report.Index];
+                    row.Set(report.Result);
+                    // Duplicate rows can share a probe. Only the exact saved
+                    // configuration contributes one result to route health.
+                    if (
+                        !reportedSelection
+                        && key != null
+                        && selected != null
+                        && row.Server.Data == selected
+                    )
+                    {
+                        reportedSelection = true;
+                        RecordRoutePing(key, selected, report.Result);
+                    }
                     note.Text = $"{++count} / {rows.Count}";
                 });
-                var selected = key == null ? null : policy.Profiles[key];
                 await Task.Run(
                     () =>
                         ServerPing.MeasureAll(

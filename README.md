@@ -10,7 +10,9 @@ A Windows desktop app for routing different apps, domains and IP ranges through 
 
 ## Get started
 
-1. Download [Happy Setup for Windows x64](https://github.com/guideblade/happy/releases/latest) and run `Happy-Setup-1.2.0-x64.exe`.
+**Use Happy on a PC where you trust every Windows user.** All accounts can read VPN credentials and edit the same routes and rules. When upgrading from separate account settings, run Setup from the account that owns the active configuration. [Sharing and recovery](docs/Guide.md#local-data-and-recovery)
+
+1. Download [Happy Setup for Windows x64](https://github.com/guideblade/happy/releases/latest) and run `Happy-Setup-1.2.1-x64.exe`.
 2. Start Happy. On **Home**, choose **Add route** for a VPN. To use rules without a VPN, choose **Routing rules → Global → Default → Direct**. Direct uses your regular internet connection and exposes your public IP address.
 
 **Settings → Updates** checks GitHub at startup and daily. Happy offers verified stable updates from `main`. Automatic downloads and installation are optional. Your VPN stays connected during editor updates. [Installation and recovery](docs/Guide.md#install-update-or-remove-happy)
@@ -25,7 +27,7 @@ A Windows desktop app for routing different apps, domains and IP ranges through 
 | `192.0.2.0/24` | Block |
 | Everything else | Account default, inherited from Global unless overridden |
 
-- **Routes** accept a VLESS link, a supported JSON configuration, a single-peer WireGuard file, or a provider subscription.
+- **Routes** accept a VLESS link, a supported JSON configuration, a single-peer WireGuard file, or a provider subscription. If a server stops working, [review recovery options](docs/Guide.md#recover-a-subscription-route) and choose whether to switch.
 - **Rules** match exact hosts, domain suffixes, IP addresses, CIDRs and executable paths. Override a shared rule or the default route for a Windows account. Choose **Use Global** to restore inheritance.
 - **[Logs](docs/Guide.md#logs)** shows the router’s decisions for new connections. Expand an app to inspect its processes or select its rule to edit it.
 - **Tools** includes a live HTTPS check through a selected VPN and an on-demand public IP lookup.

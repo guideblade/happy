@@ -16,7 +16,7 @@ Happy has a desktop editor, a Windows controller, a service, and a restricted ru
 
 ## From rule to connection
 
-1. The editor validates a copy of the policy and saves it with Windows user-scoped data protection.
+1. The editor validates a copy of the shared policy and uses Windows machine-scoped data protection. All local Windows users can read and edit it. A stale editor must refresh before saving.
 2. The core filters personal rules by their custom group or, for unassigned rules, their automatic route group. Only enabled personal rules can override enabled subscriptions. Personal domains cover their whole subtree. An exact host covers only that host. The preview, revision, rule update and engine configuration all use the same effective rules.
 3. Applying the saved settings generates active and paused configurations. The controller validates both before asking Windows to activate them. For a live replacement it checks for a sustained match on the new revision and connection mode. A failed reload triggers an attempt to restore the previous configuration and rule permissions.
 4. When rule access is approved, the worker accepts a bounded routing update. It checks the approved scope and the previous revision. A rules-only change cannot supply new VPN credentials or executables.

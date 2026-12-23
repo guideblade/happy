@@ -281,11 +281,18 @@ static partial class Machine
             _ => false,
         };
 
-    internal static async Task Power(
+    internal enum PowerApproval
+    {
+        Access,
+        RouterUpdate,
+        ChangedSettings,
+    }
+
+    internal static async Task<bool> Power(
         string action,
         string revision,
         bool enabled,
-        Action requireAdmin
+        Func<PowerApproval, bool> confirmAdmin
     )
     {
         if (!Routine(action))
@@ -299,14 +306,18 @@ static partial class Machine
             throw new Exception(ScopedUpdateMessage);
         // Existing sessions keep running. On the next connection provision the
         // new observer and its account ACL together, even with switch access.
-        bool delegated =
-            enabled
-            && await Task.Run(() =>
-                ControlsEnabled()
-                && (action != "on" || HasObserver() && !MissingScopedRouter(policy!))
-            );
+        PowerApproval? approval = PowerApproval.Access;
+        if (enabled)
+            approval = await Task.Run<PowerApproval?>(() =>
+            {
+                if (!ControlsEnabled())
+                    return PowerApproval.Access;
+                if (action == "on" && (!HasObserver() || MissingScopedRouter(policy!)))
+                    return PowerApproval.RouterUpdate;
+                return null;
+            });
         // Only a previously approved revision may be started without elevation.
-        if (delegated)
+        if (approval == null)
         {
             int result = await Task.Run(() => RunSwitch(action, action == "off" ? "-" : revision));
             if (result == 1306 && action == "on" && RulesEnabled)
@@ -318,22 +329,23 @@ static partial class Machine
                     result = await Task.Run(() => RunSwitch("on", revision));
             }
             if (result == 1306 && action == "on")
-                delegated = false;
+                approval = PowerApproval.ChangedSettings;
             else if (result != 0)
                 throw new Exception(
                     $"Switch returned Windows error {result}. Check the status above. Emergency unlock remains available."
                 );
         }
-        if (!delegated)
+        if (approval is { } reason)
         {
-            requireAdmin();
+            if (!confirmAdmin(reason))
+                return false;
             await Request(action == "off" ? "rescue" : action);
         }
         for (int i = 0; i < 60; i++)
         {
             var s = State();
             if (Reached(action, s.Mode, s.State, s.Rev, revision))
-                return;
+                return true;
             await Task.Delay(250);
         }
         throw new Exception("Could not confirm the requested state.");

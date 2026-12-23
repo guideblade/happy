@@ -14,6 +14,8 @@ public partial class Shell : Window
     bool controls;
     bool refreshOnReturn;
     bool checkingAccess;
+    bool readingPolicy;
+    bool policyReadFailed;
     string id = "";
     string legacyId = "";
     string lastMode = "";
@@ -111,6 +113,8 @@ public partial class Shell : Window
         // Windows can activate a minimized window before completing a taskbar
         // restore. Keep process startup and waits out of that message entirely.
         Deactivated += (_, _) => refreshOnReturn = true;
+        Activated += (_, _) =>
+            Dispatcher.InvokeAsync(RefreshSharedPolicy, DispatcherPriority.Background);
         clock.Tick += RefreshStatus;
         clock.Start();
         // Warm the initial, collapsed headers after the first frame. Later
@@ -151,9 +155,49 @@ public partial class Shell : Window
             Say(Tr("Couldn’t save the language for next time."), true);
     }
 
+    async void RefreshSharedPolicy()
+    {
+        bool CanRefresh() =>
+            !exiting && clock.IsEnabled && EditorIdle() && !editingLogRule && siteCheck == null;
+
+        if (readingPolicy || !CanRefresh())
+            return;
+        readingPolicy = true;
+        var snapshot = policy;
+        Policy? latest;
+        try
+        {
+            latest = await Task.Run(() =>
+                PolicyStore.HasChanged(snapshot) ? PolicyStore.Load() : null
+            );
+            policyReadFailed = false;
+        }
+        catch (Exception)
+        {
+            if (snapshot == policy && CanRefresh() && !policyReadFailed)
+            {
+                policyReadFailed = true;
+                Say(Tr("Couldn’t refresh shared routing settings. Happy will try again."), true);
+            }
+            return;
+        }
+        finally
+        {
+            readingPolicy = false;
+        }
+        // A dialog may have opened or a local save completed during the read.
+        if (latest == null || snapshot != policy || !CanRefresh())
+            return;
+        policy = latest;
+        InvalidateIp();
+        Render();
+    }
+
     async void RefreshStatus(object? sender, EventArgs e)
     {
+        RefreshSharedPolicy();
         Refresh();
+        TickRouteHealth();
         TickAppUpdates();
         PollLogs();
         if (ProfilesPage.IsVisible)
@@ -264,6 +308,8 @@ public partial class Shell : Window
         );
         expiryLabels.Clear();
         clearPings.Clear();
+        healthRows.Clear();
+        SyncRouteHealth();
         ProfilesList.Children.Clear();
         if (policy.Profiles.Count == 0)
             ProfilesList.Children.Add(
@@ -307,7 +353,7 @@ public partial class Shell : Window
         // Save validates before writing. Compare the revisions already computed
         // for the banner instead of walking every subscribed rule again.
         string previousId = legacyId;
-        PolicyStore.Save(copy);
+        PolicyStore.Save(copy, policy);
         if (
             copy.DefaultRoute != policy.DefaultRoute
             || copy.UserDefaults.Count != policy.UserDefaults.Count

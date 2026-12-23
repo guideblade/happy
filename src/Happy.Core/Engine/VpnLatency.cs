@@ -36,7 +36,10 @@ internal sealed class VpnLatency : IDisposable
             );
     }
 
-    internal string Add(string key, string data, bool selected)
+    internal string Add(string key, string data, bool selected) =>
+        Add(key, data, selected, Site.Host, Site.Port);
+
+    string Add(string key, string data, bool selected, string host, int port)
     {
         var profile = Profile.Parse(data, key);
         if (profile["type"]!.ToString() != "vless")
@@ -67,8 +70,8 @@ internal sealed class VpnLatency : IDisposable
                 ["inbound"] = "local",
                 ["auth_user"] = tag,
                 ["network"] = "tcp",
-                ["domain"] = Site.Host,
-                ["port"] = Site.Port,
+                [IPAddress.TryParse(host, out _) ? "ip_cidr" : "domain"] = host,
+                ["port"] = port,
                 ["action"] = "route",
                 ["outbound"] = tag,
             }
@@ -127,15 +130,33 @@ internal sealed class VpnLatency : IDisposable
         throw new IOException("The VPN check could not start.");
     }
 
+    WebProxy Proxy(string tag) =>
+        new(local.proxy) { Credentials = new NetworkCredential(tag, local.auth.Password) };
+
+    // Only the provider's origin reaches the temporary router. The gateway
+    // accepts the applied profile identity and fixes its outer destination.
+    internal async Task<WebProxy> StartSubscription(
+        string key,
+        string data,
+        string host,
+        int port,
+        CancellationToken token
+    )
+    {
+        token.ThrowIfCancellationRequested();
+        if (gateway == null || users.Count != 0 || host.Length == 0 || port is < 1 or > 65535)
+            throw new InvalidOperationException();
+        string tag = Add(key, data, true, host, port);
+        await Start(token).ConfigureAwait(false);
+        return Proxy(tag);
+    }
+
     internal async Task<TimeSpan?> Measure(string tag, CancellationToken token)
     {
         using var client = new HttpClient(
             new SocketsHttpHandler
             {
-                Proxy = new WebProxy(local.proxy)
-                {
-                    Credentials = new NetworkCredential(tag, local.auth.Password),
-                },
+                Proxy = Proxy(tag),
                 UseProxy = true,
                 UseCookies = false,
                 AllowAutoRedirect = false,

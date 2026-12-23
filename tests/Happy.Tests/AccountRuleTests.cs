@@ -8,6 +8,7 @@ internal static partial class Tests
         TestDirectDefaults();
         const string alice = "S-1-5-21-1-2-3-1001";
         const string bob = "S-1-12-1-4294967295-200-300-400";
+        CheckSubscriptionRouting(alice, bob);
         const string app = @"C:\Program Files\Editor\editor.exe";
         const string helper = @"C:\Program Files\Editor\helper.exe";
         var global = new Rule("App", app, "Block");
@@ -264,6 +265,86 @@ internal static partial class Tests
         );
         var invalid = request with { Rules = [mine with { UserSid = "S-1-5-18" }] };
         Fails(() => invalid.Rewrite(trusted), "worker rejects invalid account SID");
+    }
+
+    static void CheckSubscriptionRouting(string alice, string bob)
+    {
+        const string app = @"C:\Program Files\Happy\Happy.exe";
+        const string payload =
+            "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:443?security=tls&sni=example.com";
+        var policy = new Policy();
+        string key = policy.Put(null, "Main", payload);
+        string sibling = policy.Put(null, "Sibling", payload);
+        string other = policy.Put(null, "Alternate", payload);
+        var feed = policy.Feeds[key] = new Subscription
+        {
+            Source = "https://Provider.test:8443/catalog?token=private",
+        };
+        policy.Feeds[sibling] = new Subscription { Source = feed.Source };
+        policy.Feeds[other] = new Subscription
+        {
+            Source = "https://provider.test:8443/catalog?token=other",
+        };
+        policy.UserDefaults[bob] = "Direct";
+        string? Circular(string sid) => SubscriptionRouting.Circular(policy, key, app, sid);
+        Rule ExceptionFor(string via) =>
+            SubscriptionRouting.ExceptionFor(policy, key, app, alice, via);
+        Expect(
+            Circular(alice) == key && Circular(bob) == null,
+            "the active account's default determines subscription routing"
+        );
+        policy.Rules.Add(new Rule("App", app, "Direct", alice));
+        policy.Rules.Add(new Rule("Exact host", "provider.test", sibling));
+        Expect(
+            Circular(alice) == sibling,
+            "a destination rule wins over the app and identifies a second route from the same subscription"
+        );
+        Fails(
+            () => ExceptionFor(sibling),
+            "a sibling from the same feed cannot break the dependency"
+        );
+        var rule = ExceptionFor(other);
+        Expect(
+            rule == new Rule("Exact host", "provider.test", other, alice)
+                && policy.Rules.Count == 2,
+            "preview isolates the exact host without saving a rule or exposing the subscription URL"
+        );
+        policy.SetRouteGroupEnabled("Direct", false, alice);
+        Fails(() => ExceptionFor("Direct"), "a disabled exception cannot fix the refresh");
+        policy.Rules.Add(rule with { Via = "Direct" });
+        Fails(() => ExceptionFor(other), "a disabled exact rule still reserves the account match");
+        policy.SetRouteGroupEnabled("Direct", true, alice);
+        Expect(
+            Circular(alice) == null && Circular(bob) == sibling,
+            "an account exception leaves other accounts alone"
+        );
+
+        policy.Rules.Clear();
+        feed.Source = "https://192.0.2.15/catalog";
+        Expect(
+            ExceptionFor("Direct").Match == "192.0.2.15/32",
+            "only a single provider IPv4 address"
+        );
+        feed.Source = "https://[2001:db8::1]/catalog";
+        Expect(
+            ExceptionFor("Direct").Match == "2001:db8::1/128",
+            "only a single provider IPv6 address"
+        );
+        foreach (
+            string source in new[]
+            {
+                "https://127.0.0.1/",
+                "https://example.test:853/",
+                "http://example.test/",
+            }
+        )
+        {
+            feed.Source = source;
+            Expect(
+                Circular(alice) == null,
+                "do not propose exceptions for loopback, protected ports or insecure feeds"
+            );
+        }
     }
 
     static void TestDefaultUpdates()

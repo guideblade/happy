@@ -332,6 +332,8 @@ public partial class Shell
 
     void ResetNetworkMeasurements()
     {
+        ResetRouteHealth();
+        ClearRefreshRecovery();
         CancelSiteCheck();
         ResetTraffic();
         resetBatch?.Invoke();
@@ -419,11 +421,6 @@ public partial class Shell
         {
             if (request != null || !policy.Profiles.TryGetValue(key, out var payload))
                 return;
-            if (failedRefresh == key)
-            {
-                failedRefresh = null;
-                Motion.Dismiss(MessageBoxBar);
-            }
             using var pending = new CancellationTokenSource();
             request = pending;
             ShowPingProgress(button, label, true);
@@ -463,6 +460,8 @@ public partial class Shell
                 )
                     Say(PingHint(result.Reason));
                 AutomationProperties.SetName(button, title + " · " + label.Text);
+                if (!pending.IsCancellationRequested)
+                    RecordRoutePing(key, payload, result);
             }
         };
         return button;
@@ -599,6 +598,7 @@ public partial class Shell
             var details = Row(location, pick);
             details.Margin = new Thickness(inset, 8, end, 12);
             group.Children.Add(details);
+            AddRouteHealth(group, key, feed, payload, inset, end);
             if (feed.Details is { } metadata)
                 AddSubscriptionInfo(group, metadata);
         }

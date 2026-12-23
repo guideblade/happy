@@ -35,6 +35,10 @@ function Invoke-SetupTest([string] $File, [string[]] $Options) {
 }
 
 $options = '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LANG=en'
+if ($HostedRunner) {
+    # This disposable runner starts without personal routes or VPN credentials.
+    $options += '/SHAREROUTING=yes'
+}
 $expected = Get-ChildItem -LiteralPath $Payload -File
 foreach ($pass in 'install','repair') {
     if ($pass -eq 'repair') {

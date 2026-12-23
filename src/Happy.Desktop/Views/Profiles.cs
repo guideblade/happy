@@ -160,11 +160,20 @@ public partial class Shell
         next?.Invoke();
     }
 
-    async Task<Subscription> LoadSubscription(string url, bool registered)
+    async Task<Subscription> LoadSubscription(string url, bool registered, RefreshPath? path = null)
     {
+        Task<Subscription> Fetch(bool register) =>
+            path?.Vpn is { } via
+                ? FetchThroughVpn(url, register, via, path.Revision)
+                : Subscription.Fetch(
+                    url,
+                    register,
+                    listStop.Token,
+                    path == null ? null : () => HasAppliedRoutes(path.Revision)
+                );
         try
         {
-            return await Subscription.Fetch(url, registered);
+            return await Fetch(registered);
         }
         catch (DeviceRequired ex)
         {
@@ -179,7 +188,7 @@ public partial class Shell
                 )
             )
                 throw new Exception(Tr("Registration cancelled. No device ID was sent."));
-            return await Subscription.Fetch(url, true);
+            return await Fetch(true);
         }
     }
 
@@ -237,24 +246,33 @@ public partial class Shell
         }
     }
 
-    async void UpdateFeed(string k)
+    async void UpdateFeed(string k, RefreshPath? path = null)
     {
         if (busy)
             return;
+        var snapshot = policy;
+        var revision = id;
         try
         {
             busy = true;
             Say(Tr("Refreshing "), RouteLabel(policy, k), "…");
             var old = policy.Feeds[k];
-            var loaded = await LoadSubscription(old.Source, old.Registered);
+            var loaded = await LoadSubscription(old.Source, old.Registered, path);
             var fresh = await Task.Run(() => loaded.RefreshCatalog(old, policy.Profiles[k]));
+            if (exiting || policy != snapshot)
+                return;
             busy = false;
             Change(q => q.Feeds[k] = fresh);
+            ClearRefreshFailure(k);
             nextAttempt.Remove(k);
             ShowRefreshResult(fresh, policy.Profiles[k]);
         }
         catch (Exception ex)
         {
+            if (exiting || policy != snapshot)
+                return;
+            if (path == null && ex is ProviderNotice { ConnectionFailed: true })
+                OfferRefreshRecovery(k, revision);
             Say(
                 Tr("Subscription refresh failed for "),
                 RouteLabel(policy, k),
@@ -286,6 +304,8 @@ public partial class Shell
     {
         var (w, box) = Dialog(Tr("  ·  Servers"), name);
         var current = key == null ? null : feed.Selected(policy.Profiles[key]);
+        var suggested =
+            key != null && RouteFailing(key) ? SuggestedServer(feed, policy.Profiles[key]) : null;
         if (key != null && current == null)
         {
             if (feed.RoutingBaseline?.Selected(policy.Profiles[key]) is { } saved)
@@ -299,15 +319,28 @@ public partial class Shell
             box.Children.Add(
                 new TextBlock
                 {
-                    Text = Tr(
-                        "No server in the updated list matches your saved settings. If your VPN works, you can close this window. If you can’t connect, choose a server below."
-                    ),
+                    Text =
+                        suggested != null
+                            ? Tr(
+                                "The server with the same name has new settings. Review your choice, click “Use server”, then apply changes."
+                            )
+                            : Tr(
+                                "No server in the updated list matches your saved settings. If your VPN works, you can close this window. If you can’t connect, choose a server below."
+                            ),
                     Style = Theme("Fine"),
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(0, 8, 0, 0),
                 }
             );
         }
+        else if (key != null && RouteFailing(key))
+            box.Children.Add(
+                Note(
+                    Tr(
+                        "The saved server failed connection checks. Try “Ping all” or choose another server."
+                    )
+                )
+            );
         var search = new TextBox();
         var searchRow = new DockPanel();
         var pingAll = new Button
@@ -343,7 +376,7 @@ public partial class Shell
         TextSearch.SetTextPath(list, nameof(Node.Name));
         var rows = feed.Nodes.Select(node => new ServerRow(node)).ToList();
         list.ItemsSource = rows;
-        list.SelectedItem = rows.FirstOrDefault(row => row.Server == current);
+        list.SelectedItem = rows.FirstOrDefault(row => row.Server == (current ?? suggested));
         var pingNote = new TextBlock
         {
             Style = Theme("Fine"),
@@ -376,7 +409,7 @@ public partial class Shell
         };
         fastest.Unchecked += (_, _) => list.Items.SortDescriptions.Clear();
         WireBatch(w, pingAll, pingNote, fastest, rows, key, feed);
-        if (current != null)
+        if (list.SelectedItem != null)
             list.Loaded += (_, _) => list.ScrollIntoView(list.SelectedItem);
         search.TextChanged += (_, _) =>
         {
