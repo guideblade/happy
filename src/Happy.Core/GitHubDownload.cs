@@ -166,8 +166,19 @@ internal static class GitHubDownload
             int count,
                 percent = 0;
             long received = 0;
-            while ((count = await input.ReadAsync(chunk, token).ConfigureAwait(false)) > 0)
+            while (true)
             {
+                try
+                {
+                    count = await input.ReadAsync(chunk, token).ConfigureAwait(false);
+                }
+                catch (IOException ex) when (ex is not HttpIOException)
+                {
+                    // Distinguish an interrupted response from a failed local file write.
+                    throw new HttpIOException(HttpRequestError.ResponseEnded, ex.Message, ex);
+                }
+                if (count == 0)
+                    break;
                 received += count;
                 if (received > limit)
                     throw new Exception(tooLarge);

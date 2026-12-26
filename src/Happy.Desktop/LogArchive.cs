@@ -24,14 +24,16 @@ internal sealed class LogArchive : IDisposable
         new BoundedChannelOptions(256) { SingleReader = true }
     );
     readonly Task writer;
+    readonly Action<string, string> replaceHour;
     volatile string? failure;
     internal bool Failed => failure != null;
     internal string? Failure => failure;
     internal string Root { get; }
 
-    internal LogArchive(string root)
+    internal LogArchive(string root, Action<string, string>? replaceHour = null)
     {
         Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        this.replaceHour = replaceHour ?? ((temp, original) => File.Replace(temp, original, null));
         writer = Task.Run(async () =>
         {
             await foreach (var job in jobs.Reader.ReadAllAsync())
@@ -123,6 +125,11 @@ internal sealed class LogArchive : IDisposable
                 routeName = Guid.TryParseExact(e.Via, "N", out _) ? name : null,
                 fallback = e.Fallback,
                 paused = e.Paused,
+                revision = RuleUpdate.Hex(e.Revision, 16) ? e.Revision : null,
+                launch = RuleUpdate.Hex(e.Launch, 32) ? e.Launch : null,
+                ruleIndex = e.RuleIndex,
+                sequence = e.Sequence,
+                missed = e.Missed,
             }
         );
 
@@ -538,7 +545,24 @@ internal sealed class LogArchive : IDisposable
             via = Text("via");
         string? name = Optional("name"),
             userSid = Optional("userSid"),
-            routeName = Optional("routeName");
+            routeName = Optional("routeName"),
+            revision = Optional("revision"),
+            launch = Optional("launch");
+        // Earlier v1 rows have no revision or observation counters. Do not
+        // infer these from the currently installed router or the active plan.
+        uint? ruleIndex =
+            row.TryGetProperty("ruleIndex", out var index) && index.ValueKind != JsonValueKind.Null
+                ? index.GetUInt32()
+                : null;
+        ulong sequence = row.TryGetProperty("sequence", out var seq) ? seq.GetUInt64() : 0;
+        ulong missed = row.TryGetProperty("missed", out var lost) ? lost.GetUInt64() : 0;
+        if (
+            (revision != null && !RuleUpdate.Hex(revision, 16))
+            || (launch != null && (revision == null || !RuleUpdate.Hex(launch, 32)))
+            || (launch == null) != (ruleIndex == null)
+            || (launch == null) != (sequence == 0)
+        )
+            throw new InvalidDataException();
         var id = row.GetProperty("pid");
         int? pid = id.ValueKind == JsonValueKind.Null ? null : id.GetInt32();
         DateTimeOffset? started =
@@ -600,8 +624,13 @@ internal sealed class LogArchive : IDisposable
             row.GetProperty("fallback").GetBoolean(),
             null,
             TrafficIssue.SettingsChanged,
+            Revision: revision ?? "",
             Paused: row.GetProperty("paused").GetBoolean(),
-            RecordedRouteName: via is "Direct" or "Block" ? null : routeName
+            RecordedRouteName: via is "Direct" or "Block" ? null : routeName,
+            Launch: launch ?? "",
+            RuleIndex: ruleIndex,
+            Sequence: sequence,
+            Missed: missed
         );
     }
 
@@ -715,6 +744,19 @@ internal sealed class LogArchive : IDisposable
 
     bool ExpireHour(string path, string key, DateTimeOffset? cutoff)
     {
+        // Another handle can briefly prevent Windows from replacing an hour.
+        // Never retry a stale projection. Discard it, reopen the current file,
+        // and validate ownership and every row again, including any new writes.
+        for (int attempt = 0; ; attempt++)
+        {
+            if (PruneHour(path, key, cutoff, attempt < 2) is bool removed)
+                return removed;
+            Thread.Sleep(10 << attempt);
+        }
+    }
+
+    bool? PruneHour(string path, string key, DateTimeOffset? cutoff, bool retry)
+    {
         if (!Exists(path, false) || Earliest(path) >= cutoff)
             return false;
         using var file = new FileStream(
@@ -769,7 +811,18 @@ internal sealed class LogArchive : IDisposable
                 || File.GetLastWriteTimeUtc(path) != modified
             )
                 throw new IOException("Recording changed during cleanup.");
-            File.Replace(temp, path, null);
+            try
+            {
+                replaceHour(temp, path);
+            }
+            catch (IOException e) when (retry && (uint)e.HResult is 0x80070497 or 0x80070020)
+            {
+                // ERROR_UNABLE_TO_REMOVE_REPLACED or ERROR_SHARING_VIOLATION.
+                // A missing original or missing staged file is an ambiguous commit.
+                if (!Exists(path, false) || !Exists(temp, false))
+                    throw;
+                return null;
+            }
             Remember(path, kept.Value);
             return true;
         }

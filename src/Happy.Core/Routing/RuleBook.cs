@@ -185,16 +185,5 @@ public partial class Policy
                 if (rule.Clean() != rule)
                     throw new Exception("Invalid host in the domain list.");
         }
-        if (Lists.Count > 0)
-        {
-            var effective = EffectiveRules().Take(10001).ToArray();
-            if (
-                effective.Length > 10000
-                || JsonSerializer.SerializeToUtf8Bytes(effective).Length > RuleUpdate.Limit - 1024
-            )
-                throw new Exception(
-                    "These rules exceed the router limit of 10,000 rules or 2 MB. Choose smaller categories."
-                );
-        }
     }
 }

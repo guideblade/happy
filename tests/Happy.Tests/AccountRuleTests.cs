@@ -134,7 +134,16 @@ internal static partial class Tests
             new("IP / CIDR", "192.0.2.8/32", "Block"),
         ]);
         policy.Validate();
-        var snapshot = new RouteSnapshot(policy);
+        var compiled = policy.Compile();
+        var snapshot = compiled.Routes;
+        Expect(
+            compiled.Id == policy.Id
+                && compiled.Scope == policy.Scope
+                && compiled.Revision == Engine.Revision(policy)
+                && compiled.RequiresCurrentRouter
+                && ReferenceEquals(snapshot, compiled.Routes),
+            "one compiled snapshot supplies all identities and a reusable comparison index"
+        );
         void Check(string destination, string? sid, string via, string? source = null)
         {
             var decision = policy.Resolve(app, destination, sid);
@@ -213,8 +222,21 @@ internal static partial class Tests
             "path and parent hints stay within the owner's visible rules"
         );
 
-        var active = Engine.Plan(policy);
-        var paused = Engine.Plan(policy, true);
+        var active = Engine.Plan(compiled);
+        var paused = Engine.Plan(compiled, true);
+        policy.Rules.Clear();
+        policy.Groups.Clear();
+        policy.DefaultRoute = "Direct";
+        list.Name = "Edited";
+        list.Entries = ["changed.test"];
+        Expect(
+            compiled.Routes.Resolve(app, "cdn.shared.test", bob).Source == "Shared"
+                && compiled.Routes.Resolve(app, "", alice).Match == mine
+                && Engine.Plan(compiled).Router == active.Router
+                && Engine.Plan(compiled, true).Router == paused.Router
+                && policy.Compile().Revision != compiled.Revision,
+            "editing the next document leaves in-flight decisions, attribution and plans intact"
+        );
         string trusted = string.Join(
             '\n',
             snapshot.Revision,
@@ -222,9 +244,26 @@ internal static partial class Tests
             paused.Router,
             active.Compatibility
         );
-        var update = RuleClient.Prepare(policy, "apply", snapshot.Revision);
+        var update = RuleClient.Prepare(compiled, "apply", snapshot.Revision);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(update, RuleUpdate.Options);
         var request = RuleUpdate.Decode(bytes, Convert.ToHexString(SHA256.HashData(bytes)));
+        var boundary = new RuleUpdate.Boundary(active.EditableStart, paused.EditableStart);
+        var stamp = boundary.Stamp(compiled.Scope);
+        Expect(
+            RuleUpdate.Boundary.TryRead(stamp, compiled.Scope, out var marker)
+                && marker == boundary
+                && RuleUpdate.Boundary.Inspect(trusted) == boundary
+                && request.Rewrite(trusted, marker) == trusted
+                && RuleUpdate.Boundary.TryRead(compiled.Scope, compiled.Scope, out var oldLayout)
+                && oldLayout == null
+                && !RuleUpdate.Boundary.TryRead(stamp.Replace("v1|", "v2|"), compiled.Scope, out _)
+                && !RuleUpdate.Boundary.TryRead(stamp, new string('0', 64), out _),
+            "protected scope binds both plans to the approved layout and reads legacy scopes"
+        );
+        Fails<InvalidDataException>(
+            () => request.Rewrite(trusted, boundary with { Paused = boundary.Paused + 1 }),
+            "a shifted protected boundary cannot erase a future system rule"
+        );
         Expect(
             request.Rules.SequenceEqual(update.Rules) && request.Rewrite(trusted) == trusted,
             "worker and full builds produce identical active and paused account routes"
@@ -398,7 +437,7 @@ internal static partial class Tests
                 && paused.TakeLast(3).All(r => r!["action"]?.ToString() == "reject"),
             "account defaults precede global fallback and block with the VPN paused"
         );
-        var probe = Routes(Engine.Build(policy, local: Engine.Local().inbound, only: global));
+        var probe = Routes(Engine.Build(policy, local: SampleInbound(), only: global));
         Expect(
             probe.All(r => r!["user"] == null) && probe[^1]!["outbound"]?.ToString() == global,
             "isolated profile probes ignore per-account defaults"

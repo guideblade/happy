@@ -62,6 +62,10 @@ $digest = (Get-FileHash -LiteralPath $installer).Hash
 foreach ($component in 'Guard.exe', 'Switch.exe') {
     $pin = (Get-FileHash -LiteralPath (Join-Path $payload $component)).Hash
     Write-Host "$component SHA-256 $pin"
+    if ($env:GITHUB_OUTPUT) {
+        $name = [IO.Path]::GetFileNameWithoutExtension($component).ToLowerInvariant()
+        "${name}_sha256=$pin" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+    }
     if ($env:GITHUB_STEP_SUMMARY) {
         "$component SHA-256 $pin" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
     }

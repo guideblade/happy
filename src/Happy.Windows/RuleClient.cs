@@ -6,23 +6,27 @@ namespace Happy.Platform;
 
 static class RuleClient
 {
+    internal const int FullApprovalRequired = 7208;
+
     internal static RuleUpdate Prepare(Policy p, string op, string previous) =>
+        Prepare(p.Compile(), op, previous);
+
+    internal static RuleUpdate Prepare(CompiledPolicy p, string op, string previous) =>
         new(
             op,
             Convert.ToHexString(RandomNumberGenerator.GetBytes(16)),
             p.Scope,
             previous,
-            Engine.Revision(p),
+            p.Revision,
             p.DefaultRoute,
-            p.EffectiveRules().ToArray(),
+            p.Effective.ToArray(),
             p.UserDefaults.Count == 0 ? null : new(p.UserDefaults)
         );
 
     internal static async Task<int> Send(RuleUpdate request, Func<string, int> command)
     {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(request, RuleUpdate.Options);
-        if (payload.Length > RuleUpdate.Limit)
-            throw new Exception("This rule list exceeds the 2 MB update limit.");
+        if (!request.TryEncode(out var payload))
+            return FullApprovalRequired;
         var digest = Convert.ToHexString(SHA256.HashData(payload));
         var acl = new PipeSecurity();
         acl.SetAccessRuleProtection(true, false);
@@ -81,7 +85,12 @@ static class RuleClient
         return result;
     }
 
-    internal static async Task<bool> TryUpdate(Policy saved, string operation)
+    internal static async Task<bool> TryUpdate(
+        Policy saved,
+        string operation,
+        ApplyReview? review = null,
+        CompiledPolicy? prepared = null
+    )
     {
         if (saved.HasDirectDefault || !Machine.RulesEnabled)
             return false;
@@ -91,7 +100,14 @@ static class RuleClient
                 return false; // Power will provision the router with Windows approval.
             throw new Exception(Machine.ScopedUpdateMessage);
         }
-        if (PolicyStore.Load().Id != saved.Id)
+        var plan = prepared ?? saved.Compile();
+        if (review != null && Machine.Review(saved, plan.Revision) != review)
+            throw new IOException(PolicyStore.ChangedMessage);
+        if (
+            await Task.Run(() =>
+                PolicyStore.ReviewToken(PolicyStore.Load()) != PolicyStore.ReviewToken(saved)
+            )
+        )
             throw new Exception("Saved settings have changed. Reopen this window before applying.");
         var state = Machine.State();
         if (
@@ -100,11 +116,18 @@ static class RuleClient
                 : state.Mode != "ON" || state.State is not ("DIRECT" or "READY")
         )
             throw new Exception("Wait for a stable router state before applying rules.");
-        if (operation == "apply" && state.Rev == Engine.Revision(saved))
+        if (
+            review != null
+            && (state.Mode, state.State, state.Rev) != (review.Mode, review.State, review.Active)
+        )
+            throw new IOException(PolicyStore.ChangedMessage);
+        if (operation == "apply" && state.Rev == plan.Revision)
             return true;
-        var request = Prepare(saved, operation, operation == "stage" ? "" : state.Rev);
+        var request = Prepare(plan, operation, operation == "stage" ? "" : state.Rev);
+        if (review is { Launch.Length: > 0 } && operation == "apply")
+            request = request with { ExpectedLaunch = review.Launch, ExpectedState = review.State };
         int result = await Send(request, digest => Machine.RunSwitch("rules", digest));
-        if (result == RuleUpdate.ScopeChanged)
+        if (result is RuleUpdate.ScopeChanged or FullApprovalRequired)
             return false;
         if (result != 0)
             throw new Exception(

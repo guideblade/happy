@@ -42,10 +42,10 @@ internal static partial class Tests
 
     // Wait for the observable result on WPF's rendering clock. The watchdog
     // only prevents a stalled dispatcher from hanging the test process.
-    static void WaitForMotion(Func<bool> complete, string failure)
+    static bool WaitForMotion(Func<bool> complete)
     {
         if (complete())
-            return;
+            return true;
         var frame = new DispatcherFrame();
         var watchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         void Observe(object? sender, EventArgs e)
@@ -65,7 +65,7 @@ internal static partial class Tests
             watchdog.Stop();
             CompositionTarget.Rendering -= Observe;
         }
-        Expect(complete(), failure);
+        return complete();
     }
 
     static void CheckTransitions()
@@ -109,9 +109,10 @@ internal static partial class Tests
         Motion.Play(body, FrameworkElement.HeightProperty, Motion.Transition(20, 40), () =>
             opened = true
         );
-        WaitForMotion(() => opened, "replacement transition completes");
+        Expect(WaitForMotion(() => opened), "replacement transition completes");
         Expect(body.Children.Count == 1, "an interrupted close cannot clear reopened rows");
         CheckAccordion(source);
+        CheckSnowfall(source);
         CheckScrolling(source);
         CheckAccentPicker(source);
         var theme = new ResourceDictionary
@@ -133,6 +134,165 @@ internal static partial class Tests
         var cues = new FocusCues();
         CheckShortcutCues(source, cues);
         CheckGameFocus(source, cues);
+    }
+
+    static void CheckSnowfall(HwndSource source)
+    {
+        var start = new DateTime(2026, 12, 22);
+        var newYear = new DateTime(2027, 1, 1);
+        var end = new DateTime(2027, 1, 13);
+        Expect(
+            !Snowfall.ShouldAnimate(true, WindowState.Normal, true, start.AddTicks(-1))
+                && Snowfall.ShouldAnimate(true, WindowState.Normal, true, start)
+                && Snowfall.ShouldAnimate(true, WindowState.Normal, true, end.AddTicks(-1))
+                && !Snowfall.ShouldAnimate(true, WindowState.Normal, true, end)
+                && !Snowfall.ShouldAnimate(true, WindowState.Normal, true, newYear.AddMonths(6)),
+            "snow runs from December 22 through January 12 inclusive in local time"
+        );
+        Expect(
+            Snowfall.ShouldAnimate(true, WindowState.Normal, true, newYear)
+                && Snowfall.ShouldAnimate(true, WindowState.Maximized, true, newYear)
+                && !Snowfall.ShouldAnimate(true, WindowState.Minimized, true, newYear)
+                && !Snowfall.ShouldAnimate(false, WindowState.Normal, true, newYear)
+                && !Snowfall.ShouldAnimate(true, WindowState.Normal, false, newYear),
+            "snow requires a visible, non-minimized editor and Windows animations"
+        );
+        Expect(
+            Snowfall.FallPosition(-20, 0, 100, draining: false) == null
+                && Snowfall.FallPosition(-20, 19, 100, draining: false) == null
+                && Snowfall.FallPosition(-20, 20, 100, draining: false) == 0
+                && Snowfall.FallPosition(-20, 21, 100, draining: false) == 1,
+            "pending flakes enter at the top without wrapping into the window"
+        );
+        Expect(
+            Snowfall.FallPosition(-20, 21, 100, draining: true) == null
+                && Snowfall.FallPosition(80, 15, 100, draining: true) == 95
+                && Snowfall.FallPosition(80, 25, 100, draining: true) == null
+                && Snowfall.FallPosition(80, 25, 100, draining: false) == 5,
+            "existing flakes finish falling and only enabled snow spawns replacements"
+        );
+
+        const double frame = 1.0 / 60;
+        var right = new Snowfall.Sway();
+        var left = new Snowfall.Sway();
+        Expect(
+            right.Step(100, frame) == 0 && left.Step(100, frame) == 0,
+            "the initial window position causes no sway"
+        );
+        var reversal = new Snowfall.Sway();
+        reversal.Step(0, frame);
+        Expect(
+            reversal.Step(40, frame) < 0 && reversal.Step(-20, frame) > 0,
+            "snow responds to a quick change of direction"
+        );
+        double peakLag = 0;
+        for (int i = 1; i <= 8; i++)
+        {
+            double lag = right.Step(100 + i * 40, frame);
+            peakLag = Math.Max(peakLag, -lag);
+            Expect(
+                lag is >= -18 and < 0 && Math.Abs(left.Step(100 - i * 40, frame) + lag) < 0.001,
+                "snow lags behind either drag direction symmetrically within 18 DIPs"
+            );
+        }
+        double offset = 0;
+        double rebound = 0;
+        double peak = 0;
+        for (int i = 0; i < 120; i++)
+        {
+            offset = right.Step(420, frame);
+            peak = Math.Max(peak, Math.Abs(offset));
+            rebound = Math.Max(rebound, offset);
+        }
+        Expect(
+            peak <= 18 && rebound > 0 && rebound < peakLag && Math.Abs(offset) < 0.1,
+            "snow swings back past center and settles within two seconds"
+        );
+        Expect(
+            left.Step(81, frame) == 0 && left.Step(81, frame) == 0,
+            "a window jump over 300 DIPs clears sway and momentum"
+        );
+        Expect(
+            left.Step(101, frame) < 0 && left.Step(121, 0.26) == 0 && left.Step(121, frame) == 0,
+            "a pause over a quarter second resets sway at the new position"
+        );
+
+        // Give the overlay a full editor's drawing area even in the small test host.
+        var now = start.AddTicks(-1);
+        var snow = new Snowfall
+        {
+            Width = 900,
+            Height = 600,
+            LocalNow = () => now,
+        };
+        var editor = new Border { Background = Brushes.Transparent };
+        var root = new Grid { Children = { editor, snow } };
+        source.RootVisual = root;
+        root.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Expect(snow.IsLoaded && snow.IsVisible && !snow.IsRunning, "snow waits for December 22");
+        now = start;
+        snow.Refresh();
+        Expect(snow.IsRunning == Motion.Enabled, "snow starts in the open editor on December 22");
+        Rect SnowBounds() => VisualTreeHelper.GetDescendantBounds(snow);
+
+        bool EntersFromTop()
+        {
+            // A slow frame can skip the initial delay. Inspect the first nonempty frame.
+            Rect first = Rect.Empty;
+            return WaitForMotion(() =>
+                {
+                    var bounds = SnowBounds();
+                    if (first.IsEmpty)
+                        first = bounds;
+                    return !bounds.IsEmpty && bounds.Bottom > Math.Max(0, first.Bottom);
+                })
+                && first.Bottom < snow.ActualHeight / 4;
+        }
+
+        if (Motion.Enabled)
+        {
+            Expect(EntersFromTop(), "snow enters at the top and moves down between frames");
+            snow.SetEnabled(false);
+            Expect(
+                snow.IsRunning && snow.IsDraining,
+                "switching snow off lets existing flakes fall"
+            );
+            snow.SetEnabled(true);
+            Expect(snow.IsRunning && !snow.IsDraining, "switching snow back on resumes snowfall");
+        }
+        else
+            Expect(SnowBounds().IsEmpty, "reduced motion clears snow");
+        Expect(
+            !snow.Focusable
+                && !snow.IsHitTestVisible
+                && root.InputHitTest(new Point(8, 8)) == editor,
+            "snow leaves keyboard focus and pointer input to the editor"
+        );
+        root.Visibility = Visibility.Hidden;
+        root.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Expect(!snow.IsRunning && SnowBounds().IsEmpty, "hiding the editor stops and clears snow");
+        root.Visibility = Visibility.Visible;
+        Expect(snow.IsRunning == Motion.Enabled, "showing the editor restores eligible snow");
+        if (Motion.Enabled)
+            Expect(EntersFromTop(), "restored snow starts again at the top");
+        snow.SetEnabled(false);
+        root.Visibility = Visibility.Hidden;
+        root.Visibility = Visibility.Visible;
+        root.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Expect(
+            !snow.Preference && !snow.IsRunning && SnowBounds().IsEmpty,
+            "restoring the editor with snow switched off leaves it clear and idle"
+        );
+        snow.SetEnabled(true);
+        now = end;
+        snow.Refresh();
+        Expect(!snow.IsRunning, "snow stops in the open editor on January 13");
+        now = start.AddYears(1);
+        snow.Refresh();
+        Expect(snow.IsRunning == Motion.Enabled, "snow returns the following winter");
+        source.RootVisual = null;
+        root.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Expect(!snow.IsLoaded && !snow.IsRunning, "unloading the editor stops snow");
     }
 
     static void CheckAccordion(HwndSource source)
@@ -160,14 +320,14 @@ internal static partial class Tests
             bool reflowed = false;
             body.SetOpen(open, animate: true);
             Expect(body.IsTransitioning && body.IsVisible, "history animates in both directions");
-            WaitForMotion(
-                () =>
+            Expect(
+                WaitForMotion(() =>
                 {
                     // A slow render can skip intermediate frames entirely.
                     if (body.IsTransitioning && body.ActualHeight is > 0 and < 40)
                         reflowed |= content.ActualHeight != 40;
                     return !body.IsTransitioning;
-                },
+                }),
                 "history transition completes"
             );
             Expect(!reflowed, "clip release notes without reflow");
@@ -177,12 +337,18 @@ internal static partial class Tests
         body.SetOpen(true, animate: true);
         body.SetOpen(false, animate: true);
         body.SetOpen(true, animate: true);
-        WaitForMotion(() => !body.IsTransitioning, "a quick reversal finishes reopening history");
+        Expect(
+            WaitForMotion(() => !body.IsTransitioning),
+            "a quick reversal finishes reopening history"
+        );
         CheckLayout(true);
         body.SetOpen(false, animate: true);
         body.SetOpen(true, animate: true);
         body.SetOpen(false, animate: true);
-        WaitForMotion(() => !body.IsTransitioning, "a quick reversal finishes closing history");
+        Expect(
+            WaitForMotion(() => !body.IsTransitioning),
+            "a quick reversal finishes closing history"
+        );
         CheckLayout(false);
         body.SetOpen(true, animate: false);
         CheckLayout(true);
@@ -823,20 +989,17 @@ internal static partial class Tests
         source.RootVisual = null;
     }
 
-    static void CheckMinimumThumb(ScrollViewer viewer)
+    static bool HasFullThumb(ScrollViewer viewer)
     {
         var bar = (ScrollBar)viewer.Template.FindName("PART_VerticalScrollBar", viewer);
         var track = (Track)bar.Template.FindName("PART_Track", bar);
         var thumb = track.Thumb;
         var fill = (Border)BorderMetrics.OutlineTarget(thumb);
         var slot = LayoutInformation.GetLayoutSlot(thumb);
-        Expect(
-            bar.IsVisible
-                && Math.Abs(slot.Height - 24) < 1
-                && Math.Abs(fill.ActualHeight - 22) < 1
-                && thumb.ActualHeight <= slot.Height + 0.01,
-            "long lists reserve the full thumb height without clipping"
-        );
+        return bar.IsVisible
+            && Math.Abs(slot.Height - 24) < 1
+            && Math.Abs(fill.ActualHeight - 22) < 1
+            && thumb.ActualHeight <= slot.Height + 0.01;
     }
 
     static void CheckDomainFilter(HwndSource source, ResourceDictionary theme)
@@ -877,7 +1040,7 @@ internal static partial class Tests
             "domain values use mono, typed searches use SN Pro and the hint uses Cal Sans"
         );
         var viewer = (ScrollViewer)((Border)VisualTreeHelper.GetChild(list, 0)).Child;
-        CheckMinimumThumb(viewer);
+        Expect(HasFullThumb(viewer), "full thumb height without clipping at domain list top");
         var bar = (ScrollBar)viewer.Template.FindName("PART_VerticalScrollBar", viewer);
         var track = (Track)bar.Template.FindName("PART_Track", bar);
         var thumb = (Border)BorderMetrics.OutlineTarget(track.Thumb);
@@ -908,7 +1071,7 @@ internal static partial class Tests
         );
         viewer.ScrollToBottom();
         box.UpdateLayout();
-        CheckMinimumThumb(viewer);
+        Expect(HasFullThumb(viewer), "full thumb height without clipping at domain list bottom");
         // One long exact match exercises label normalization and the loss of
         // the vertical scrollbar without a second query for the same row.
         input.Text = "Exact · Covered";
@@ -1014,13 +1177,13 @@ internal static partial class Tests
         CheckEnd(slot);
         content.Height = 50000;
         page.UpdateLayout();
-        CheckMinimumThumb(viewer);
+        Expect(HasFullThumb(viewer), "full thumb height without clipping at long settings page");
         cards.Style = null;
         viewer.Style = (Style)theme["RuleTable"];
         page.UpdateLayout();
         viewer.ScrollToBottom();
         page.UpdateLayout();
-        CheckMinimumThumb(viewer);
+        Expect(HasFullThumb(viewer), "full thumb height without clipping at rule table bottom");
         var frame = (Border)viewer.Template.FindName("Frame", viewer);
         var frameEnd = frame.TranslatePoint(new Point(0, frame.ActualHeight), page);
         Expect(
@@ -1149,7 +1312,10 @@ internal static partial class Tests
             "re-entry immediately cancels the fade"
         );
         Expect(Motion.Duration.TimeSpan == TimeSpan.FromMilliseconds(110), "110 ms exit duration");
-        WaitForMotion(() => HighlightFor(second) == null, "the exited item's highlight is removed");
+        Expect(
+            WaitForMotion(() => HighlightFor(second) == null),
+            "the exited item's highlight is removed"
+        );
         Expect(HighlightFor(first)?.Opacity == 1, "re-entered item survives the old exit callback");
         first.Visibility = Visibility.Collapsed;
         Expect(HighlightFor(first) == null, "hidden items release their highlights");

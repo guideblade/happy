@@ -37,11 +37,31 @@ public partial class Shell
     internal static bool CanRefreshSubscriptions(string mode, string state) =>
         mode is "OFF" or "NEW" or "IDLE" || (mode is "ON" or "TRIAL" && state == "READY");
 
+    // Capture the launch as well as the route revision. A restart can load the same plan.
+    readonly record struct RefreshRoute(
+        string Mode,
+        string State,
+        string Revision,
+        string Generation
+    )
+    {
+        internal static RefreshRoute Current()
+        {
+            var s = Machine.RefreshStatus();
+            return new(s.Mode, s.State, s.Revision, s.Launch);
+        }
+
+        internal bool CanRequest(Policy snapshot) =>
+            Current() == this
+            && !PolicyStore.HasChanged(snapshot)
+            && !PolicyStore.HasCatalogChanges(snapshot);
+    }
+
     async void RefreshDueFeeds()
     {
         var token = listStop.Token;
         bool Busy() => busy || token.IsCancellationRequested || OwnedWindows.Count > 0;
-        var router = Machine.State();
+        var router = RefreshRoute.Current();
         if (refreshingFeeds || Busy() || !CanRefreshSubscriptions(router.Mode, router.State))
             return;
         refreshingFeeds = true;
@@ -58,28 +78,70 @@ public partial class Shell
                 .ToArray();
             if (groups.Length == 0)
                 return;
-            var updates = new Dictionary<string, Subscription>();
             var failures = new List<(string Key, string Reason)>();
             var unreachable = new List<string>();
             foreach (var group in groups)
             {
-                if (Busy() || policy != snapshot)
+                if (Busy() || policy != snapshot || RefreshRoute.Current() != router)
+                    return;
+                // The preceding commit may have merged another editor's completed
+                // refresh. Recheck the due keys against the merged catalog.
+                var due = group
+                    .Select(pair => pair.Key)
+                    .Where(key => snapshot.Feeds[key].Due(now))
+                    .ToArray();
+                if (due.Length == 0)
+                    continue;
+                using var claim = PolicyStore.TryClaimRefresh(
+                    group.Key.Source,
+                    group.Key.Registered
+                );
+                if (claim == null)
+                    continue;
+                bool Ready() => router.CanRequest(snapshot);
+                if (!Ready())
                     return;
                 try
                 {
                     var loaded = await Task.Run(
-                        () => Subscription.Fetch(group.Key.Source, group.Key.Registered, token),
+                        () =>
+                            Subscription.Fetch(
+                                group.Key.Source,
+                                group.Key.Registered,
+                                token,
+                                Ready
+                            ),
                         token
                     );
-                    if (Busy() || policy != snapshot)
+                    if (Busy() || policy != snapshot || RefreshRoute.Current() != router)
                         return;
-                    foreach (var (key, old) in group)
+                    var updates = new Dictionary<string, Subscription>();
+                    foreach (var key in due)
                     {
+                        var old = snapshot.Feeds[key];
                         var payload = snapshot.Profiles[key];
                         updates[key] = await Task.Run(
                             () => loaded.RefreshCatalog(old, payload),
                             token
                         );
+                    }
+                    if (Busy() || policy != snapshot || RefreshRoute.Current() != router)
+                        return;
+                    // The store compares the source, selection and generation under its
+                    // writer lock. An unrelated edit can safely survive an in-flight fetch.
+                    await PublishCatalogsAsync(snapshot, updates);
+                    if (PolicyStore.ReviewToken(policy) != PolicyStore.ReviewToken(snapshot))
+                        return;
+                    snapshot = policy;
+                    foreach (var key in updates.Keys)
+                    {
+                        nextAttempt.Remove(key);
+                        ClearRefreshFailure(key);
+                        if (failedRefresh == key)
+                        {
+                            failedRefresh = null;
+                            Motion.Dismiss(MessageBoxBar);
+                        }
                     }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -88,6 +150,8 @@ public partial class Shell
                 }
                 catch (Exception ex)
                 {
+                    if (Busy() || policy != snapshot || !Ready())
+                        return;
                     // A background refresh cannot prompt for device registration or expose URLs.
                     var reason = ex switch
                     {
@@ -97,31 +161,19 @@ public partial class Shell
                             "Could not load subscription. Check the URL, provider and connection."
                         ),
                     };
-                    failures.AddRange(group.Select(pair => (pair.Key, reason)));
+                    foreach (var key in due)
+                    {
+                        failures.Add((key, reason));
+                        nextAttempt[key] = DateTime.UtcNow.AddMinutes(30);
+                    }
                     if (ex is ProviderNotice { ConnectionFailed: true })
-                        unreachable.AddRange(group.Select(pair => pair.Key));
+                        unreachable.AddRange(due);
                 }
             }
             if (Busy() || policy != snapshot)
                 return;
-            if (updates.Count > 0)
-                Change(
-                    copy =>
-                    {
-                        foreach (var (key, update) in updates)
-                            copy.Feeds[key] = update;
-                    },
-                    background: true
-                );
-            foreach (var key in updates.Keys)
-            {
-                nextAttempt.Remove(key);
-                ClearRefreshFailure(key);
-            }
             foreach (var key in unreachable)
                 OfferRefreshRecovery(key, revision);
-            foreach (var (key, _) in failures)
-                nextAttempt[key] = DateTime.UtcNow.AddMinutes(30);
             if (failures.Count > 0)
             {
                 Say(
@@ -131,19 +183,13 @@ public partial class Shell
                     true
                 );
                 failedRefresh = failures[0].Key;
-            }
-            else if (failedRefresh != null && updates.ContainsKey(failedRefresh))
-            {
-                failedRefresh = null;
-                Motion.Dismiss(MessageBoxBar);
+                RefreshEvidence(failedRefresh, router.Revision, CurrentAccount());
             }
         }
         catch (Exception)
         {
             if (!token.IsCancellationRequested)
             {
-                foreach (var key in policy.Feeds.Keys)
-                    nextAttempt[key] = DateTime.UtcNow.AddMinutes(30);
                 Say(Tr("Automatic refresh failed. Try refreshing manually."), true);
             }
         }

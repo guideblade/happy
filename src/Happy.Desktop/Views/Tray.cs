@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 
 namespace Happy.Desktop;
@@ -9,6 +10,7 @@ public partial class Shell
     TrayMenu? trayMenu;
     SessionTime? session;
     bool exiting;
+    long editorActivation;
     string trayStatus = "Happy";
     (string Status, long SessionMinutes, long TotalMinutes)? shown;
 
@@ -21,6 +23,13 @@ public partial class Shell
         tray = new TrayIcon(HwndSource.FromHwnd(handle)!);
         tray.Open += RestoreEditor;
         tray.Menu += OpenMenu;
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Handled || !IsActive || !ExitShortcut(e.Key, Keyboard.Modifiers, e.IsRepeat))
+                return;
+            e.Handled = true;
+            ExitEditor();
+        };
         Closing += (_, e) =>
         {
             if (exiting)
@@ -31,7 +40,7 @@ public partial class Shell
                 Hide();
             }
             else
-                e.Cancel = busy || !ConfirmExit();
+                e.Cancel = !CanExitEditor() || !ConfirmExit() || !CanExitEditor();
         };
         Closed += (_, _) =>
         {
@@ -96,12 +105,7 @@ public partial class Shell
 
     void UpdateMenu(TrayMenu menu)
     {
-        menu.Update(
-            trayStatus,
-            SessionClock.Text,
-            Lifetime.Text,
-            !busy && !OwnedWindows.Cast<Window>().Any(w => w.IsVisible)
-        );
+        menu.Update(trayStatus, SessionClock.Text, Lifetime.Text, CanExitEditor());
     }
 
     void OpenMenu()
@@ -123,6 +127,7 @@ public partial class Shell
     {
         if (exiting)
             return;
+        editorActivation++;
         if (trayMenu != null)
             trayMenu.IsOpen = false;
         if (!IsVisible)
@@ -135,16 +140,52 @@ public partial class Shell
 
     bool ConfirmExit() => Ask(Tr("The app and its tray icon will close."), Tr("Exit Happy"));
 
+    internal static bool ExitShortcut(Key key, ModifierKeys modifiers, bool repeat) =>
+        !repeat && key == Key.Q && modifiers == (ModifierKeys.Control | ModifierKeys.Shift);
+
+    internal void RequestInstallExit()
+    {
+        bool Idle() => CanExitEditor() && EditorIdle() && lastMode != "TRIAL";
+        bool Confirm()
+        {
+            RestoreEditor();
+            long activation = editorActivation;
+            return Idle() && ConfirmExit() && activation == editorActivation;
+        }
+
+        // This request belongs to an external installer. Do not start a second
+        // installer from a cached automatic update on the way out.
+        if (EditorReservation.ConfirmInstallExit(EditorReservation.ExitRequest, Idle, Confirm))
+            CloseEditor();
+    }
+
+    // A pending background download can be cancelled. A shared-policy write or
+    // an owned editor must survive both a tray exit and the no-tray fallback.
+    bool CanExitEditor() =>
+        !exiting
+        && !busy
+        && !handoffPending
+        && !editingLogRule
+        && !changingEarlyUpdates
+        && applying == null
+        && !OwnedWindows.Cast<Window>().Any(w => w.IsVisible);
+
     async void ExitEditor()
     {
-        if (exiting || busy || OwnedWindows.Cast<Window>().Any(w => w.IsVisible))
+        if (!CanExitEditor() || !ConfirmExit() || !CanExitEditor())
             return;
-        if (!ConfirmExit())
+        long activation = editorActivation;
+        if (CanInstallAutomatically() && await InstallAppUpdate("exit") != InstallOutcome.Skipped)
             return;
-        if (CanInstallAutomatically())
-            await InstallAppUpdate("exit");
-        if (exiting)
+        // The editor may have been restored or a new task may have started while
+        // checking the installer. Never discard an edit on an abandoned handoff.
+        if (activation != editorActivation || !CanExitEditor())
             return;
+        CloseEditor();
+    }
+
+    void CloseEditor()
+    {
         exiting = true;
         Close();
     }

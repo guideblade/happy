@@ -1,6 +1,28 @@
 #include "RouterRuntime.hpp"
 #include "RouterUpgrade.hpp"
 
+static bool checkDecisionRecords()
+{
+    TrafficLog log;
+    log.structured = true;
+    const string first = "1000\ttcp\t10.0.0.1:5000\t198.19.0.1:443\texample.org\tC:\\Apps\\Player.exe"
+                         "\tDirect\t0\tS-1-5-21-1-2-3-1001\t12\t1\t0";
+    const string next = "1010\tudp\t[fd6a:726c:1::1]:4311\t[2001:db8::1]:443\t\t\tBlock\t1\t\t14\t3\t2";
+    auto feed = [&](const string &record) { return log.observe("HAPPY2\t" + record, 1100); };
+    if (feed(first) != first + '\n' || !feed(first).empty() || feed(next) != next + '\n' ||
+        !log.observe("DEBUG[0001] [34 1ms] router: match[4] => reject", 1100).empty())
+        return false;
+    const string prefix = "1010\ttcp\t10.0.0.1:5000\t10.0.0.2:443\t";
+    const string valid = prefix + "\t\tDirect\t0\t\t0\t4\t2";
+    for (auto tail : {"\t\tDirect\t0\t\t0\t4\t1", "\t\tDirect\t0\t\t0\t4\t2\tunexpected",
+                      "\t\tDirect\t0\t\t0\t4", "\t\tDirect\t0\t\t0\t4\t2\n", "\t\tDirect\t0\t\t-1\t4\t2",
+                      "\t\tDirect\t0\tS-1-5-21-1-2-3-1001\t0\t4\t2", "\t\tOther\t0\t\t0\t4\t2",
+                      "https://example.org/private\t\tDirect\t0\t\t0\t4\t2"})
+        if (!feed(prefix + tail).empty())
+            return false;
+    return feed(string(4096, 'x')).empty() && feed(valid) == valid + '\n' && log.flows.empty();
+}
+
 // The standalone Start menu recovery UI must work without loading the editor.
 // Only interactive prompts read the two-byte language preference.
 static bool russianPrompts()
@@ -35,6 +57,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
         wstring arg(line);
         if (interactive || arg == L"rescue-ui")
             ru = russianPrompts();
+        if (arg == L"upgrade-unlocked")
+        {
+            Engine e;
+            Service live;
+            if (armed(e.h) || !live.svcHandle || live.state() != SERVICE_STOPPED)
+                return ERROR_INVALID_STATE;
+            alignas(QUERY_SERVICE_CONFIGW) BYTE config[8192]{};
+            auto cfg = reinterpret_cast<QUERY_SERVICE_CONFIGW *>(config);
+            DWORD size = 0;
+            win(QueryServiceConfigW(live.svcHandle, cfg, sizeof(config), &size));
+            return cfg->dwStartType == SERVICE_DEMAND_START ? 0 : ERROR_INVALID_STATE;
+        }
         if (arg == L"upgrade-check" || arg == L"upgrade-stop" || arg == L"upgrade-start")
         {
             upgradeService(arg);
@@ -42,6 +76,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
         }
         if (arg == L"check-counters")
         {
+            TrialWindow trial(500);
+            for (auto now : {500ULL, 1500ULL, 2500ULL, 3500ULL})
+                if (trial.expired(now))
+                    return 1; // Initial launch, two reloads and a rollback.
+            trial.failed();
+            if (trial.expired(120499) || !trial.expired(120500))
+                return 1;
+            trial.failed();
+            if (!trial.expired(4000))
+                return 1;
             FWPM_FILTER0 block{};
             block.subLayerKey = sub;
             block.layerKey = layers[0];
@@ -62,6 +106,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
             block.numFilterConditions = 0;
             block.action.type = FWP_ACTION_PERMIT;
             if (persistentBlock(block, layers[0]))
+                return 1;
+            if (!checkDecisionRecords())
                 return 1;
             TrafficLog log;
             auto feed = [&](string_view text) { return log.observe(text, 1000); };

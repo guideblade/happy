@@ -5,6 +5,54 @@ namespace Happy.Tests;
 
 internal static partial class Tests
 {
+    static void CheckHourReplacement(
+        string root,
+        string path,
+        string[] lines,
+        DateTimeOffset cutoff
+    )
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        void Run(uint error, int expectedAttempts, bool success)
+        {
+            File.WriteAllLines(path, lines.Take(2));
+            var original = File.ReadAllBytes(path);
+            int attempts = 0;
+            void Replace(string temp, string target)
+            {
+                if (++attempts > expectedAttempts)
+                    throw new InvalidOperationException("Exceeded hour replacement retry limit");
+                if (attempts == 1 || !success)
+                {
+                    if (success)
+                        File.AppendAllText(target, lines[2] + Environment.NewLine);
+                    throw new IOException("Injected replacement conflict", unchecked((int)error));
+                }
+                // Model a successful replacement without a second Windows ReplaceFile race.
+                File.Move(temp, target, true);
+            }
+            var archive = new LogArchive(root, Replace);
+            using (archive)
+                archive.Expire(cutoff);
+            Expect(
+                attempts == expectedAttempts
+                    && archive.Failed == !success
+                    && !Directory.EnumerateFiles(root, "*.tmp", SearchOption.AllDirectories).Any()
+                    && (
+                        success
+                            ? File.ReadAllLines(path).SequenceEqual([lines[0], lines[2]])
+                            : File.ReadAllBytes(path).SequenceEqual(original)
+                    ),
+                $"hour replacement 0x{error:X8} after {attempts} attempts, {archive.Failure}"
+            );
+        }
+
+        Run(0x80070497, 2, true);
+        Run(0x80070020, 2, true);
+        Run(0x80070005, 1, false);
+        Run(0x80070497, 3, false);
+    }
+
     static void CheckUpdateReceipts(string home, DateTimeOffset now)
     {
         var logs = Path.Combine(home, "Logs");
@@ -164,6 +212,35 @@ internal static partial class Tests
                     Revision: "private-revision"
                 );
 
+            const string revision = "0123456789ABCDEF",
+                launch = "ABCDEF0123456789ABCDEF0123456789";
+            using (var observed = new LogArchive(Path.Combine(temp.FullName, "Observed")))
+            {
+                observed.Append([
+                    Sample(cutoff) with
+                    {
+                        Revision = revision,
+                        Launch = launch,
+                        RuleIndex = 0,
+                        Sequence = 81,
+                        Missed = 4,
+                    },
+                ]);
+                var reopened = observed.ReadAsync(cutoff, cutoff).GetAwaiter().GetResult();
+                Expect(
+                    !reopened.Incomplete
+                        && reopened.Entries.Single()
+                            is {
+                                Revision: revision,
+                                Launch: launch,
+                                RuleIndex: 0,
+                                Sequence: 81,
+                                Missed: 4,
+                                Expected: null
+                            },
+                    "archive retains router identity, decision index and gaps without a predicted rule"
+                );
+            }
             var archive = new LogArchive(root);
             using (archive)
             {
@@ -230,6 +307,13 @@ internal static partial class Tests
                 "record the rule application landmark"
             );
 
+            var conflicts = Path.Combine(temp.FullName, "Conflicts");
+            CheckHourReplacement(
+                conflicts,
+                Path.Combine(conflicts, Path.GetRelativePath(root, path)),
+                lines,
+                cutoff
+            );
             var ranges = Path.Combine(temp.FullName, "Ranges");
             var hourFile = Path.Combine(ranges, Path.GetRelativePath(root, path));
             var updateFile = Path.ChangeExtension(hourFile, "updates.jsonl");
@@ -279,10 +363,11 @@ internal static partial class Tests
                 archive.Expire(cutoff);
                 var retained = archive.ReadAsync(boundary, cutoff).GetAwaiter().GetResult();
                 Expect(
-                    !retained.Incomplete
-                        && retained.Updates.Single() == rebuild
-                        && File.ReadAllLines(updateFile).Single() == updates[1],
-                    "expiry preserves the update exactly at the cutoff"
+                    !archive.Failed
+                        && !retained.Incomplete
+                        && retained.Updates.SequenceEqual([rebuild])
+                        && File.ReadAllLines(updateFile).SequenceEqual([updates[1]]),
+                    $"expiry preserves the update exactly at the cutoff ({archive.Failure})"
                 );
                 Expect(
                     archive.ClearAsync().GetAwaiter().GetResult()
@@ -319,6 +404,8 @@ internal static partial class Tests
             legacy.Remove("started");
             legacy.Remove("userSid");
             legacy.Remove("routeName");
+            foreach (var key in new[] { "revision", "launch", "ruleIndex", "sequence", "missed" })
+                legacy.Remove(key);
             legacy["routerPath"] = "Background task";
             legacy["destination"] = "[2001:db8::1]:443";
             string Invalid(string key, JsonNode? value)
@@ -334,6 +421,11 @@ internal static partial class Tests
                     "partial",
                     legacy.ToJsonString(),
                     Invalid("schema", "unrelated"),
+                    Invalid("revision", "private-revision"),
+                    Invalid("launch", launch),
+                    Invalid("ruleIndex", -1),
+                    Invalid("sequence", 0.5),
+                    Invalid("missed", -1),
                     Invalid("pid", 0),
                     Invalid("pid", -1),
                     Invalid("userSid", "untrusted-name"),
@@ -379,7 +471,7 @@ internal static partial class Tests
                 !archive.Failed
                     && !File.Exists(FileAt(earlier))
                     && File.ReadAllLines(path).SequenceEqual([lines[0], lines[2]]),
-                "remove whole old hours and only older rows in a mixed unsorted hour"
+                $"remove old hours and only older rows in a mixed unsorted hour ({archive.Failure})"
             );
             using (archive = new LogArchive(root))
             {
@@ -476,8 +568,8 @@ internal static partial class Tests
                 archive.Expire(new DateTimeOffset(2026, 10, 25, 1, 0, 0, TimeSpan.Zero));
             }
             Expect(
-                !archive.Failed && File.ReadAllLines(hour).Single() == second,
-                "expiry distinguishes both offsets in a repeated local hour"
+                !archive.Failed && File.ReadAllLines(hour).SequenceEqual([second]),
+                $"expiry distinguishes both offsets in a repeated local hour ({archive.Failure})"
             );
 
             // Some Windows installations require a privilege to create links.

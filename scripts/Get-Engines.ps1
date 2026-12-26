@@ -11,6 +11,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$Destination = [IO.Path]::GetFullPath($Destination, $PWD.Path)
 $downloads = Join-Path $PSScriptRoot '../artifacts/downloads'
 New-Item -ItemType Directory -Path $Destination, $downloads -Force | Out-Null
 
@@ -62,8 +63,11 @@ $compatibility = @{
 Expand-EngineRelease @router
 Expand-EngineRelease @compatibility
 $binary = Join-Path $Destination 'sing-box.exe'
+$expected = & "$PSScriptRoot/../src/Router/Version.ps1"
 if (!(Test-Path -LiteralPath $binary) -or
-    (Get-FileHash -LiteralPath $binary).Hash -ne 'E3C8ADDF51306EE3BEDDF8308325A86CCB6E50D199BD01DD5428DB43809EC97B') {
+    (Get-FileHash -LiteralPath $binary).Hash -ne $expected) {
     pwsh -NoProfile -File "$PSScriptRoot/../src/Router/Build.ps1" -OutputFile $binary
-    if ($LASTEXITCODE) { throw 'Failed to build the Windows router.' }
+    if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $binary).Hash -ne $expected) {
+        throw 'Failed to build the pinned Windows router.'
+    }
 }

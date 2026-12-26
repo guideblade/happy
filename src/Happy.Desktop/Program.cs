@@ -45,11 +45,20 @@ static class Program
                 return 1;
             }
         }
-        if (args is ["--admin", _] or ["--admin", "router-update", _])
+        if (
+            args
+            is ["--admin", _]
+                or ["--admin", "router-update", _]
+                or ["--admin", _, "--review", _]
+        )
         {
             try
             {
-                return Machine.Admin(args[1], args.ElementAtOrDefault(2));
+                return Machine.Admin(
+                    args[1],
+                    args.ElementAtOrDefault(2),
+                    args.ElementAtOrDefault(3)
+                );
             }
             catch (Exception e)
             {
@@ -110,13 +119,55 @@ static class Program
             Console.WriteLine("DNS update preflight unavailable. Nothing was changed.");
             return 4;
         }
+        if (args is ["--restore-policy", var number])
+        {
+            if (!int.TryParse(number, out int slot) || slot is < 1 or > 5)
+                return 87;
+            try
+            {
+                UiLanguage.Current.Load();
+                var before = PolicyStore.Load();
+                if (
+                    MessageBox.Show(
+                        string.Format(
+                            Tr(
+                                "Restore shared routing backup {0} for every Windows account? Happy will back up your current settings and leave the running connection unchanged."
+                            ),
+                            slot
+                        ),
+                        "Happy",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question,
+                        MessageBoxResult.No
+                    ) != MessageBoxResult.Yes
+                )
+                    return 1223;
+                PolicyStore.Restore(slot, before);
+                MessageBox.Show(
+                    Tr("Backup restored. Review the saved settings before applying."),
+                    "Happy"
+                );
+                return 0;
+            }
+            catch
+            {
+                MessageBox.Show(
+                    Tr("Could not restore this backup. Review the current settings and try again."),
+                    "Happy"
+                );
+                return 1;
+            }
+        }
         if (args.Length > 0 && args[0] == "--check-installed")
         {
             try
             {
                 var p = PolicyStore.Load();
-                Engine.Check(Engine.Plan(p, ping: p.HasTcpPing ? PingGateway.Create() : null));
-                Engine.Check(Engine.Plan(p, true));
+                var plan = p.Compile();
+                // Syntax validation never starts a listener or saves this sample gateway.
+                var sample = plan.HasTcpPing ? new PingGateway(49152, new string('0', 64)) : null;
+                Engine.Check(Engine.Plan(plan, ping: sample));
+                Engine.Check(Engine.Plan(plan, true));
                 Engine.Verify(Path.Combine(Engine.Here, "Guard.exe"), Native.Hash);
                 Engine.Verify(Path.Combine(Engine.Here, "Switch.exe"), Native.SwitchHash);
                 var status = Machine.State();
@@ -124,7 +175,7 @@ static class Program
                     "Controller available: "
                         + Machine.ControlsEnabled()
                         + ". Active configuration matches: "
-                        + (status.Rev == Engine.Revision(p))
+                        + (status.Rev == plan.Revision && !Machine.MissingScopedRouter(p))
                 );
                 Console.WriteLine(
                     "Validated "
@@ -188,6 +239,13 @@ static class Program
         try
         {
             UiLanguage.Current.Load();
+            using var editor = EditorReservation.Enter(PolicyStore.SharedHome);
+            if (editor == null)
+            {
+                if (!startHidden)
+                    MessageBox.Show(Tr("Happy is being updated. Try again in a moment."), "Happy");
+                return 0;
+            }
             LegacyInstall.Migrate();
             EditorStartup.Current.Upgrade();
             var shell = new Shell();
@@ -203,12 +261,24 @@ static class Program
                 Timeout.Infinite,
                 false
             );
+            using var request = EditorReservation.ListenForExit();
+            var installation =
+                request == null
+                    ? null
+                    : ThreadPool.RegisterWaitForSingleObject(
+                        request,
+                        (_, _) => shell.Dispatcher.InvokeAsync(shell.RequestInstallExit),
+                        null,
+                        Timeout.Infinite,
+                        false
+                    );
             try
             {
                 return app.Run();
             }
             finally
             {
+                installation?.Unregister(null);
                 activation.Unregister(null);
             }
         }

@@ -98,6 +98,11 @@ internal static class Motion
             finished = false;
         window.Closing += (_, e) =>
         {
+            if (window is EditorDialog { Writing: true })
+            {
+                e.Cancel = true;
+                return;
+            }
             if (finished || !Enabled || !window.IsVisible || window.Dispatcher.HasShutdownStarted)
                 return;
             e.Cancel = true;

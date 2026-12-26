@@ -51,6 +51,12 @@ public partial class Shell
         if (busy)
             return;
         var s = Machine.State();
+        if (s is { Mode: "ERROR", State: "7210" })
+        {
+            if (ConfirmPowerApproval(Machine.PowerApproval.Recovery))
+                await Run("repair");
+            return;
+        }
         var action = Machine.ToggleAction(s.Mode);
         if (action == null)
         {
@@ -125,7 +131,37 @@ public partial class Shell
             await Run("rule-controls");
     }
 
-    bool dnsUpgrade;
+    internal enum BannerAction
+    {
+        None,
+        Apply,
+        Dns,
+        Router,
+    }
+
+    BannerAction bannerAction;
+    bool routerAvailable;
+
+    // A newer editor can coexist with an older running service. Installing the
+    // router must never imply approval of a new set of saved routes.
+    internal static BannerAction NextAction(
+        string mode,
+        string state,
+        bool pending,
+        bool dns,
+        bool olderRouter,
+        bool requiresRouter,
+        bool updating
+    )
+    {
+        if (!CanApply(mode, state, pending, dns || olderRouter, updating))
+            return BannerAction.None;
+        if (mode == "ON" && olderRouter && (!pending || requiresRouter))
+            return BannerAction.Router;
+        if (mode == "ON" && state == "READY" && dns)
+            return BannerAction.Dns;
+        return pending ? BannerAction.Apply : BannerAction.None;
+    }
 
     // Keep a single transition until the command confirms the new routes or
     // finishes rollback. A failed engine start can alternate ERROR and WAIT.
@@ -173,6 +209,8 @@ public partial class Shell
         // A starting router has no confirmed revision to compare with the saved settings.
         bool stable = running && s.State is "READY" or "DIRECT" && s.Rev.Length != 0;
         bool pending = stable && s.Rev != id;
+        routerAvailable =
+            !updatingRouter && stable && s.Mode == "ON" && Machine.RouterUpdateAvailable;
         bool trial = s.Mode == "TRIAL";
         bool installed = Machine.Installed;
         var paused = running && s.State == "DIRECT";
@@ -230,7 +268,8 @@ public partial class Shell
         }
         PowerSwitch.IsEnabled = !busy;
         string action =
-            toggle == null ? Tr("Check connection status")
+            s is { Mode: "ERROR", State: "7210" } ? Tr("Recover router")
+            : toggle == null ? Tr("Check connection status")
             : toggle == "off" ? Tr("Turn off Happy and lockdown")
             : Tr("Connect and reconnect at Windows startup");
         string state = toggle == null ? action : Tr(toggle == "off" ? "On" : "Off");
@@ -240,7 +279,16 @@ public partial class Shell
             PowerSwitch,
             toggle == null ? "" : state
         );
-        bool updating = applying != null;
+        bool updating = applying != null || updatingRouter;
+        bannerAction = NextAction(
+            s.Mode,
+            s.State,
+            pending,
+            upgrade,
+            routerAvailable,
+            plan.RequiresCurrentRouter,
+            updating
+        );
         bool checking = applying?.Checking == true;
         bool bannerPaused = !checking && (applying?.Paused ?? paused);
         bool bannerReady = !checking && (ready || (updating && !bannerPaused));
@@ -248,6 +296,7 @@ public partial class Shell
         Banner(bannerReady, idle, trial, bannerPaused, updating);
         StateTitle.Text =
             idle ? Tr("Disconnected")
+            : updatingRouter ? Tr("Updating router…")
             : checking ? Tr("Checking connection…")
             : trial
                 ? (Ru ? $"Тест · осталось {s.Seconds} с" : $"Temporary test · {s.Seconds}s left")
@@ -255,10 +304,12 @@ public partial class Shell
             : bannerReady && directDefault ? Tr("Routing on")
             : bannerReady ? Tr("Connected")
             : s.Mode is "ON" or "SEALED" ? Tr("Lockdown on")
+            : s is { Mode: "ERROR", State: "7210" } ? Tr("Recover router")
             : s.Mode == "ERROR" ? Tr("Service error")
             : Tr("Status unavailable");
         StateDetail.Text =
             !running || updating || trial ? ""
+            : bannerAction == BannerAction.Router ? Tr("Router update available")
             : upgrade ? Tr("DNS update available.")
             : pending ? Tr("Changes pending")
             : directDefault && ready && policy.Profiles.Count == 0 ? Tr("No VPN routes")
@@ -293,13 +344,28 @@ public partial class Shell
         Start.IsEnabled = !busy && idle && policy.CanStartRouting;
         Keep.IsEnabled = !busy && trial && !pending && s.State == "READY";
         LogUpdateRouter.IsEnabled = !busy && s.Mode == "ON" && s.State is "READY" or "DIRECT";
-        dnsUpgrade = upgrade;
-        bool applicable = CanApply(s.Mode, s.State, pending, upgrade, updating);
+        bool applicable = bannerAction != BannerAction.None;
         Apply.Visibility = applicable ? Visibility.Visible : Visibility.Collapsed;
         Apply.IsEnabled = !busy && applicable;
-        Apply.Content = upgrade ? Tr("Apply DNS update") : Tr("Apply changes");
+        Apply.Content = bannerAction switch
+        {
+            BannerAction.Router => Tr("Update router"),
+            BannerAction.Dns => Tr("Apply DNS update"),
+            _ => Tr("Apply changes"),
+        };
+        Apply.ToolTip =
+            bannerAction == BannerAction.Router
+                ? Tr(
+                    "Update the router without applying saved changes. Connections may briefly drop."
+                )
+                : Tr("Apply all saved changes. Connections may briefly drop.");
         Pause.IsEnabled =
-            !busy && !updating && stable && !pending && (paused || policy.Profiles.Count > 0);
+            !busy
+            && !updating
+            && stable
+            && !pending
+            && (paused || policy.Profiles.Count > 0)
+            && !(paused && routerAvailable && plan.RequiresCurrentRouter);
         Pause.Content = s.State == "DIRECT" ? Tr("Resume VPNs") : Tr("Pause VPNs");
         Unlock.IsEnabled = !idle && !busy && File.Exists(Path.Combine(Machine.Root, "Guard.exe"));
     }
@@ -314,11 +380,14 @@ public partial class Shell
                 Machine.PowerApproval.RouterUpdate => Tr(
                     "Happy needs to update the router on this PC before connecting. Windows will ask for administrator approval."
                 ),
+                Machine.PowerApproval.Recovery => Tr(
+                    "Windows will ask for approval to recover an interrupted router update."
+                ),
                 _ => Tr(
                     "Windows will ask an administrator to allow Happy to turn on routing for this PC."
                 ),
             },
-            Tr("Turn on")
+            reason == Machine.PowerApproval.Recovery ? Tr("Recover router") : Tr("Turn on")
         );
 
     bool ConfirmApplyApproval(bool scopeChanged) =>
@@ -329,7 +398,7 @@ public partial class Shell
                     )
                 : scopeChanged
                     ? Tr(
-                        "The previous approval does not cover these changes. Switching VPN servers or changing routes or the address cache requires administrator approval. Connections may briefly drop."
+                        "These changes exceed the previous approval or the size limit for rule updates. Windows will ask for administrator approval. Connections may briefly drop."
                     )
                 : Tr(
                     "Windows will ask for administrator approval to apply the saved routing settings on this PC. Connections may briefly drop."
@@ -352,15 +421,10 @@ public partial class Shell
         }
         try
         {
+            var review = ApplyReview.Required(action) ? Machine.Review(policy, id) : null;
             Refresh();
             if (
-                action
-                    is "on"
-                        or "trial"
-                        or "apply"
-                        or "dns-update"
-                        or "rule-controls"
-                        or "router-update"
+                action is "on" or "trial" or "apply" or "dns-update" or "rule-controls"
                 && PolicyStore.HasChanged(policy)
             )
                 throw new IOException(PolicyStore.ChangedMessage);
@@ -377,7 +441,10 @@ public partial class Shell
                 );
                 bool Confirm(Machine.PowerApproval reason)
                 {
-                    if (action == "on" && !ConfirmPowerApproval(reason))
+                    if (
+                        (action == "on" || reason == Machine.PowerApproval.Recovery)
+                        && !ConfirmPowerApproval(reason)
+                    )
                         return false;
                     Say(Tr("Approve the Windows prompt to continue with the saved settings."));
                     return true;
@@ -408,10 +475,11 @@ public partial class Shell
                     );
                 if (action != "apply")
                     Say(Tr("Validating your configuration…"));
+                var reviewed = plan;
                 await Task.Run(() =>
                 {
-                    Engine.Check(Engine.Plan(policy));
-                    Engine.Check(Engine.Plan(policy, true));
+                    Engine.Check(Engine.Plan(reviewed));
+                    Engine.Check(Engine.Plan(reviewed, true));
                 });
                 if (
                     action == "apply"
@@ -421,9 +489,9 @@ public partial class Shell
                     && Machine.State().State is "READY" or "DIRECT"
                 )
                 {
-                    if (await RuleClient.TryUpdate(policy, "apply"))
+                    if (await RuleClient.TryUpdate(policy, "apply", review, plan))
                     {
-                        LogRulesApplied(previous, id, started);
+                        LogRulesApplied(previous, Machine.AppliedRevision(id), started);
                         Say(Tr("Rules applied. New connections use the updated routes."));
                         return;
                     }
@@ -440,7 +508,7 @@ public partial class Shell
                     )
                     : approval
             );
-            await Machine.Request(action);
+            await Machine.Request(action, review);
             if (action == "router-update")
             {
                 Say(Tr("Router updated."));
@@ -448,7 +516,7 @@ public partial class Shell
             }
             if (action == "apply")
             {
-                LogRulesApplied(previous, id, started);
+                LogRulesApplied(previous, Machine.AppliedRevision(id), started);
                 if (Notice.Text == approval)
                     Motion.Dismiss(MessageBoxBar);
                 return;
@@ -536,7 +604,7 @@ public partial class Shell
 
     async void Install(object sender, RoutedEventArgs e) => await Run("install");
 
-    void ToggleCache(object sender, RoutedEventArgs e)
+    async void ToggleCache(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -550,7 +618,7 @@ public partial class Shell
                 )
             )
                 return;
-            Change(q => q.RememberMappings = enabled);
+            await ChangeAsync(q => q.RememberMappings = enabled);
         }
         catch (Exception ex)
         {
@@ -576,13 +644,12 @@ public partial class Shell
 
     async void ApplyChanges(object sender, RoutedEventArgs e)
     {
-        if (Machine.NeedsScopedRouterUpdate(policy))
+        if (bannerAction == BannerAction.Router)
         {
-            ShowPage(LogsTab);
-            ShowLogState();
+            UpdateRouter(sender, e);
             return;
         }
-        if (dnsUpgrade)
+        if (bannerAction == BannerAction.Dns)
         {
             if (
                 Ask(
@@ -594,7 +661,8 @@ public partial class Shell
                 await Run("dns-update");
             return;
         }
-        await Run("apply");
+        if (bannerAction == BannerAction.Apply)
+            await Run("apply");
     }
 
     async void PauseVpn(object sender, RoutedEventArgs e) =>

@@ -26,7 +26,7 @@ static partial class Machine
     public static bool Installed => File.Exists(Guard) && File.Exists(ReadyFile);
 
     internal const string ScopedUpdateMessage =
-        "Update the router or disconnect and reconnect Happy before applying account-specific rules.";
+        "Update the router or reconnect Happy before applying app or account rules.";
 
     // Private is inaccessible to the editor. The protected public marker is
     // written last, after the engine and any authorized worker are in place.
@@ -51,50 +51,64 @@ static partial class Machine
     }
 
     internal static bool RequiresScopedRouter(Policy policy) =>
-        policy.UserDefaults.Count > 0 || policy.EnabledPersonalRules().Any(r => r.UserSid != null);
+        CompiledPolicy.NeedsCurrentRouter(policy.UserDefaults.Count, policy.EnabledPersonalRules());
 
-    internal static bool NeedsScopedRouterUpdate(Policy policy) =>
-        MissingScopedRouter(policy) && State() is { Mode: "ON", State: "DIRECT" or "READY" };
+    internal static bool RouterUpdateAvailable => !ScopedRouterReady();
 
     internal static bool MissingScopedRouter(Policy policy) =>
         RequiresScopedRouter(policy) && !ScopedRouterReady(policy.UserDefaults.Count > 0);
 
     public record Counts(uint Missing, uint Dns, uint Denied, uint Reset, uint Timeout);
 
+    static RouterHeartbeat Heartbeat() => RouterHeartbeat.Read(StateFile, out _);
+
+    internal static ApplyReview Review(Policy snapshot, string target) =>
+        ApplyReview.Capture(PolicyStore.ReviewToken(snapshot), target, Heartbeat());
+
+    internal static string AppliedRevision(string expected)
+    {
+        var status = Heartbeat();
+        if (
+            status.Mode is not ("ON" or "TRIAL")
+            || status.State is not ("READY" or "DIRECT")
+            || status.Revision != expected
+        )
+            throw new IOException(
+                "The active configuration changed. Review the current settings and try again."
+            );
+        return status.Revision;
+    }
+
+    static RouterHeartbeat ReadStatus(out string[] fields)
+    {
+        if (File.Exists(StateFile))
+            return RouterHeartbeat.Read(StateFile, out fields);
+        fields = [];
+        return new(Installed ? "IDLE" : "NEW", "", "", "", 0);
+    }
+
+    internal static RouterHeartbeat RefreshStatus() => ReadStatus(out _);
+
     public static (string Mode, string State, int Seconds, string Rev, Counts? Totals) State()
     {
-        try
-        {
-            if (!File.Exists(StateFile))
-                return (Installed ? "IDLE" : "NEW", "", 0, "", null);
-            var s = File.ReadAllText(StateFile).Trim().Split(' ');
-            if (
-                (s[0] == "ON" || s[0] == "TRIAL")
-                && (DateTime.UtcNow - File.GetLastWriteTimeUtc(StateFile)).TotalSeconds > 6
-            )
-                return ("STALE", "", 0, "", null);
-            Counts? totals = null;
-            if (
-                s.Length == 9
-                && uint.TryParse(s[4], out var missing)
-                && uint.TryParse(s[5], out var dns)
-                && uint.TryParse(s[6], out var denied)
-                && uint.TryParse(s[7], out var reset)
-                && uint.TryParse(s[8], out var timeout)
-            )
-                totals = new(missing, dns, denied, reset, timeout);
-            return (
-                s[0],
-                s.ElementAtOrDefault(1) ?? "",
-                int.TryParse(s.ElementAtOrDefault(2), out var n) ? n : 0,
-                s.ElementAtOrDefault(3) ?? "",
-                totals
-            );
-        }
-        catch
-        {
-            return ("UNKNOWN", "", 0, "", null);
-        }
+        var status = ReadStatus(out var s);
+        Counts? totals = null;
+        if (
+            s.Length >= 9
+            && uint.TryParse(s[4], out var missing)
+            && uint.TryParse(s[5], out var dns)
+            && uint.TryParse(s[6], out var denied)
+            && uint.TryParse(s[7], out var reset)
+            && uint.TryParse(s[8], out var timeout)
+        )
+            totals = new(missing, dns, denied, reset, timeout);
+        return (
+            status.Mode,
+            status.State,
+            int.TryParse(s.ElementAtOrDefault(2), out var n) ? n : 0,
+            status.Revision,
+            totals
+        );
     }
 
     static void Secure()
@@ -132,6 +146,27 @@ static partial class Machine
     // Setup replaces the editor independently of the machine service. These builds
     // use the same control protocol. Only accept their exact hashes in Program Files.
     // Copy() still requires the current build's hash for every newly provisioned file.
+    // The GitHub Windows runner and local MSVC build have different image hashes.
+    // Each published pair was checked against the installer named by its digest.
+    // Only add builds with the compatible switch protocol and observation stream.
+    internal sealed record PublishedRouter(
+        string Version,
+        string Installer,
+        string Guard,
+        string Switch
+    );
+
+    internal static readonly PublishedRouter[] PublishedRouters =
+    [
+        new(
+            "1.2.1",
+            "4FBF4DF6E19B07D4451E5FC429C28347862E06515AF00FC92CFA7B53766641F6",
+            "003C37BFF020F5614CAA6869C8FCDB5EE0E99EF6A51CD4AF5DB19860C1A4ED90",
+            "F0E3AE7825E492D24414093D0F3E15B5737D4E5F39D6FA1F924158F4108A2D7A"
+        ),
+    ];
+    const string LocalObserver121 =
+        "5B12111430223819F94C6A409105E2E42E24D201B62C13E90C8BE84385AFAB1B";
     const string FirstObserver = "1C2760BAC45EBCEC662449050FF18222D05F0FAD046A058C6C9A88B8CD27AEA3";
     const string FirstAccountObserver =
         "3586E705E689F4B6D87DB74B83ACA5EAFDAE1E2000727651CE74F32CAB4B15EA";
@@ -142,17 +177,18 @@ static partial class Machine
     const string ReplacementGuard =
         "67BB2098D2E65F7E018B794465F20D355D1434E9D7F7CD9692943A0862EDDC91";
 
+    static readonly string[] ObserverHashes =
+    [
+        .. PublishedRouters.Select(build => build.Guard),
+        LocalObserver121,
+        FirstAccountObserver,
+        Observer110,
+        LocalObserver110,
+        FirstObserver,
+    ];
+
     static void VerifyInstalledGuard() =>
-        Engine.Verify(
-            Guard,
-            Native.Hash,
-            FirstAccountObserver,
-            Observer110,
-            LocalObserver110,
-            FirstObserver,
-            PreviousGuard,
-            ReplacementGuard
-        );
+        Engine.Verify(Guard, Native.Hash, [.. ObserverHashes, PreviousGuard, ReplacementGuard]);
 
     internal static bool NeedsRouterUpdate()
     {
@@ -213,10 +249,15 @@ static partial class Machine
             Engine.Verify(
                 SwitchPath,
                 Native.SwitchHash,
-                "BDECB14DFEA4C918B02B41D91C606E5691588CF5D585880AD929A2DA3A8C9276",
-                "63F3D491E934D50D707FA374A2C2BA7808C451E5D8273C49B5D06F8E22A860F0",
-                "EB707A7E831A7985B6A8EC0698FC16D8A200E1440A6FB24AC41A39CCB4411594",
-                "77FAEDB2300F3466CD8B008289D9F06AADFDA398607913BC230F05FB5F37A436"
+                [
+                    .. PublishedRouters.Select(build => build.Switch),
+                    "48CA391D67B42BF6363B0B1C2C629BF3BA7A7465AEBC7AC1650E7D009877B251",
+                    "1E72E25E842321BD6E4BE99D66C73E70BA5F654D0CCAA2EAD691DF6D1E89F87D",
+                    "BDECB14DFEA4C918B02B41D91C606E5691588CF5D585880AD929A2DA3A8C9276",
+                    "63F3D491E934D50D707FA374A2C2BA7808C451E5D8273C49B5D06F8E22A860F0",
+                    "EB707A7E831A7985B6A8EC0698FC16D8A200E1440A6FB24AC41A39CCB4411594",
+                    "77FAEDB2300F3466CD8B008289D9F06AADFDA398607913BC230F05FB5F37A436",
+                ]
             );
         }
         catch when (verb != "rules")
@@ -285,6 +326,7 @@ static partial class Machine
     {
         Access,
         RouterUpdate,
+        Recovery,
         ChangedSettings,
     }
 
@@ -312,7 +354,7 @@ static partial class Machine
             {
                 if (!ControlsEnabled())
                     return PowerApproval.Access;
-                if (action == "on" && (!HasObserver() || MissingScopedRouter(policy!)))
+                if (action == "on" && (!HasObserver() || !ScopedRouterReady(userDefaults: true)))
                     return PowerApproval.RouterUpdate;
                 return null;
             });
@@ -328,6 +370,12 @@ static partial class Machine
                 if (await RuleClient.TryUpdate(saved, "stage"))
                     result = await Task.Run(() => RunSwitch("on", revision));
             }
+            if (result == 7210)
+            {
+                if (confirmAdmin(PowerApproval.Recovery))
+                    await Request("repair");
+                return false;
+            }
             if (result == 1306 && action == "on")
                 approval = PowerApproval.ChangedSettings;
             else if (result != 0)
@@ -337,9 +385,10 @@ static partial class Machine
         }
         if (approval is { } reason)
         {
+            var review = ApplyReview.Required(action) ? Review(policy!, revision) : null;
             if (!confirmAdmin(reason))
                 return false;
-            await Request(action == "off" ? "rescue" : action);
+            await Request(action == "off" ? "rescue" : action, review);
         }
         for (int i = 0; i < 60; i++)
         {
@@ -355,14 +404,7 @@ static partial class Machine
     {
         try
         {
-            Engine.Verify(
-                Guard,
-                Native.Hash,
-                FirstAccountObserver,
-                Observer110,
-                LocalObserver110,
-                FirstObserver
-            );
+            Engine.Verify(Guard, Native.Hash, ObserverHashes);
             return true;
         }
         catch
@@ -449,17 +491,34 @@ static partial class Machine
         }
     }
 
-    static byte[] CompileConfig(Policy p, out PingGateway? gateway)
+    static bool CurrentRuleWorker()
     {
-        gateway = p.HasTcpPing ? PingGateway.Create() : null;
+        using var worker = File.OpenRead(Path.Combine(Private, "RuleHost.dll"));
+        return Convert.ToHexString(SHA256.HashData(worker)) == RuleHashes.Files["RuleHost.dll"];
+    }
+
+    static byte[] CompileConfig(
+        CompiledPolicy plan,
+        out PingGateway? gateway,
+        out string scope,
+        bool provisioning = false
+    )
+    {
+        gateway = plan.HasTcpPing ? PingGateway.Create() : null;
         // Older guards only drain errors on the watchdog tick.
-        bool observe = HasObserver();
-        var active = Engine.Plan(p, ping: gateway, observeTraffic: observe);
-        var direct = Engine.Plan(p, true, observeTraffic: observe);
+        bool observe = provisioning || HasObserver();
+        var active = Engine.Plan(plan, ping: gateway, observeTraffic: observe);
+        var direct = Engine.Plan(plan, true, observeTraffic: observe);
         Engine.Check(active);
         Engine.Check(direct);
+        scope = plan.Scope;
+        // Provisioning installs the new worker. An older live worker still needs a bare digest.
+        if (RulesEnabled && (provisioning || CurrentRuleWorker()))
+            scope = new RuleUpdate.Boundary(active.EditableStart, direct.EditableStart).Stamp(
+                scope
+            );
         var config = Encoding.UTF8.GetBytes(
-            Engine.Revision(p)
+            plan.Revision
                 + "\n"
                 + active.Router
                 + "\n"
@@ -583,7 +642,12 @@ static partial class Machine
         RestoreFailed = 7104;
 
     // The local elevated process stays alive across tunnel restarts, independent of the UI.
-    internal static int SwapAndVerify(string path, byte[] encrypted, Func<bool, bool> reload)
+    internal static int SwapAndVerify(
+        string path,
+        byte[] encrypted,
+        Func<bool, bool> reload,
+        Func<IDisposable>? commit = null
+    )
     {
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         var backup = temp + ".previous";
@@ -596,7 +660,8 @@ static partial class Machine
                 f.Write(encrypted);
                 f.Flush(true);
             }
-            File.Replace(temp, path, backup);
+            using (commit?.Invoke())
+                File.Replace(temp, path, backup);
         }
         catch
         {
@@ -647,7 +712,7 @@ static partial class Machine
         if (scoped)
             Engine.Verify(path, Engine.Hash);
         else
-            Engine.Verify(path, Engine.Hash, Engine.LegacyHash);
+            Engine.Verify(path, Engine.Hash, RouterVersion.PreviousHash, Engine.LegacyHash);
     }
 
     static bool StoredRevisionMatches(string previous, bool scoped = false)
@@ -673,36 +738,21 @@ static partial class Machine
         }
     }
 
-    internal static bool ConfirmReload(
+    static bool ConfirmReload(
         (string Mode, string State, string Rev) expected,
-        Func<(string Mode, string State, string Rev)> next
-    )
-    {
-        int matches = 0;
-        for (var i = 0; i < 42; i++)
+        RouterHeartbeat previous
+    ) => RouterHeartbeat.Confirm(expected, previous, () =>
         {
-            var status = next();
-            if (status.Mode is "OFF" or "IDLE" or "NEW")
-                return false;
-            // Span more than one service heartbeat. A brief READY before an engine
-            // exits, a stale revision or an alternating WAIT/ERROR isn't a commit.
-            matches = status == expected ? matches + 1 : 0;
-            if (matches >= 6)
-                return true;
-        }
-        return false;
-    }
+            Thread.Sleep(350);
+            return Heartbeat();
+        });
 
     static bool ReloadRoutes(string mode, string state, string revision)
     {
-        if (State().Mode is "OFF" or "IDLE" or "NEW" || RunGuard("apply") != 0)
+        var previous = Heartbeat();
+        if (previous.Mode is "OFF" or "IDLE" or "NEW" || RunGuard("apply") != 0)
             return false;
-        return ConfirmReload((mode, state, revision), () =>
-        {
-            Thread.Sleep(350);
-            var s = State();
-            return (s.Mode, s.State, s.Rev);
-        });
+        return ConfirmReload((mode, state, revision), previous);
     }
 
     // The configuration mutex is held until the replacement or its rollback
@@ -713,7 +763,8 @@ static partial class Machine
         string? scopeFile,
         string scope,
         Func<bool, bool> reload,
-        Action publishGateway
+        Action publishGateway,
+        Func<IDisposable>? commit = null
     )
     {
         string? previousScope = null;
@@ -722,75 +773,84 @@ static partial class Machine
             previousScope = File.ReadAllText(scopeFile);
             File.WriteAllText(scopeFile, "");
         }
-        var result = SwapAndVerify(path, encrypted, updated =>
-        {
-            if (!reload(updated))
-                return false;
-            if (updated)
+        var result = SwapAndVerify(
+            path,
+            encrypted,
+            updated =>
             {
-                if (scopeFile != null)
-                    File.WriteAllText(scopeFile, scope);
-                publishGateway();
-            }
-            return true;
-        });
+                if (!reload(updated))
+                    return false;
+                if (updated)
+                {
+                    if (scopeFile != null)
+                        File.WriteAllText(scopeFile, scope);
+                    publishGateway();
+                }
+                return true;
+            },
+            commit
+        );
         if (scopeFile != null && result is Unchanged or Restored or RecoveryUnverified)
             File.WriteAllText(scopeFile, previousScope);
         return result;
     }
 
-    static int ApplyRoutes(Policy p)
+    static int ApplyRoutes(Policy p, CompiledPolicy plan, ApplyReview review)
     {
         var before = State();
         if (
             before.Mode is not ("ON" or "TRIAL")
             || before.State is not ("READY" or "DIRECT")
             || !RuleUpdate.Hex(before.Rev, 16)
-            || !StoredRevisionMatches(before.Rev, RequiresScopedRouter(p))
+            || !StoredRevisionMatches(before.Rev, plan.RequiresCurrentRouter)
         )
             return Unchanged;
-        var target = Engine.Revision(p);
+        var target = plan.Revision;
         if (target == before.Rev)
             return 0;
-        var encrypted = CompileConfig(p, out var gateway);
+        var encrypted = CompileConfig(plan, out var gateway, out var scope);
         var current = State();
         if (
             (current.Mode, current.State, current.Rev) != (before.Mode, before.State, before.Rev)
             || (before.State == "DIRECT") != File.Exists(Path.Combine(Private, "pause"))
-            || PolicyStore.Load().Id != p.Id
+            || Review(p, target) != review
         )
             return Unchanged;
         return SwapRoutes(
             Config,
             encrypted,
             RulesEnabled ? ScopeFile : null,
-            p.Scope,
+            scope,
             updated => ReloadRoutes(before.Mode, before.State, updated ? target : before.Rev),
-            () => SavePingGateway(gateway)
+            () => SavePingGateway(gateway),
+            () => PolicyStore.LockReviewed(review.Token)
         );
     }
 
-    static int UpdateDns(Policy p)
+    static int UpdateDns(Policy p, CompiledPolicy plan, ApplyReview review)
     {
         try
         {
-            var previous = p.Id;
-            var current = Engine.Revision(p);
+            var previous = plan.Id;
+            var current = plan.Revision;
             if (Ready(current))
                 return 0;
             if (!Ready(previous) || File.Exists(Path.Combine(Private, "pause")))
                 return Unchanged;
-            if (!StoredRevisionMatches(previous, RequiresScopedRouter(p)))
+            if (!StoredRevisionMatches(previous, plan.RequiresCurrentRouter))
                 return Unchanged;
-            var encrypted = CompileConfig(p, out var gateway);
-            if (!CanUpdate(p) || PolicyStore.Load().Id != previous || !Ready(previous))
+            var encrypted = CompileConfig(plan, out var gateway, out var scope);
+            if (!CanUpdate(p) || Review(p, current) != review || !Ready(previous))
                 return Unchanged;
-            var result = SwapAndVerify(Config, encrypted, updated =>
-                ReloadAndVerify(updated ? current : previous, updated)
+            return SwapRoutes(
+                Config,
+                encrypted,
+                RulesEnabled ? ScopeFile : null,
+                scope,
+                updated => ReloadAndVerify(updated ? current : previous, updated),
+                () => SavePingGateway(gateway),
+                () => PolicyStore.LockReviewed(review.Token)
             );
-            if (result == 0)
-                SavePingGateway(gateway);
-            return result;
         }
         catch
         {
@@ -843,7 +903,9 @@ static partial class Machine
         settings.SetValue(EarlyUpdatesValue, enabled ? 1 : 0, RegistryValueKind.DWord);
     }
 
-    public static int Admin(string action, string? requester = null)
+    const int ReviewChanged = 7105;
+
+    public static int Admin(string action, string? requester = null, string? reviewed = null)
     {
         if (
             !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(
@@ -862,6 +924,7 @@ static partial class Machine
             action
             is not (
                 "install"
+                or "repair"
                 or "trial"
                 or "keep"
                 or "apply"
@@ -890,6 +953,11 @@ static partial class Machine
         catch (AbandonedMutexException) { }
         try
         {
+            int recovery = RecoverRouterUpgrade();
+            if (recovery != 0)
+                return recovery == Restored ? 7211 : recovery;
+            if (action == "repair")
+                return Unchanged;
             if (action == "router-update")
             {
                 using var account = WindowsIdentity.GetCurrent();
@@ -897,7 +965,16 @@ static partial class Machine
                     return 5;
                 return UpgradeRouter(requester);
             }
-            return Change(action);
+            if (!ApplyReview.Required(action))
+                return Change(action);
+            var review = ApplyReview.Decode(reviewed);
+            if (review == null)
+                return ReviewChanged;
+            var snapshot = PolicyStore.Load();
+            var plan = snapshot.Compile();
+            if (Review(snapshot, plan.Revision) != review)
+                return ReviewChanged;
+            return Change(action, snapshot, review, plan);
         }
         finally
         {
@@ -905,7 +982,61 @@ static partial class Machine
         }
     }
 
-    static int Change(string action)
+    // Called under the configuration mutex while disconnected. An empty marker
+    // means installed without a reviewed plan. A missing marker forces another
+    // approved provision even if a previous config.bin is still present.
+    internal static int ProvisionCold(string marker, Func<int> install, Action? commit)
+    {
+        File.Delete(marker);
+        int result = install();
+        if (result != 0)
+            return result;
+        commit?.Invoke();
+        string temp = marker + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (
+                var file = new FileStream(
+                    temp,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None
+                )
+            )
+            {
+                if (commit != null)
+                    file.Write(Encoding.ASCII.GetBytes(Engine.Hash));
+                file.Flush(true);
+            }
+            File.Move(temp, marker);
+            return 0;
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+    }
+
+    static int InstallCold()
+    {
+        // Install the marker-aware controller before replacing anything it can launch.
+        Copy("Switch.exe", Root, Native.SwitchHash);
+        Copy(Engine.CoreName, Private, Engine.Hash);
+        Copy(Xray.FileName, Private, Xray.Hash);
+        Copy("Guard.exe", Root, Native.Hash);
+        int result = RunGuard("install");
+        if (result == 0 && RulesEnabled)
+            foreach (var pair in RuleHashes.Files)
+                Copy(pair.Key, Private, pair.Value);
+        return result;
+    }
+
+    static int Change(
+        string action,
+        Policy? reviewed = null,
+        ApplyReview? review = null,
+        CompiledPolicy? prepared = null
+    )
     {
         if (action is "revoke" or "revoke-rules" or "controls")
         {
@@ -927,33 +1058,35 @@ static partial class Machine
             Engine.Verify(Path.Combine(Private, Xray.FileName), Xray.Hash);
             if (action == "rule-controls")
             {
-                var saved = PolicyStore.Load();
-                if (RequiresScopedRouter(saved))
+                var saved = prepared!;
+                if (saved.RequiresCurrentRouter)
                     VerifyRouter(true);
                 var old = ProtectedData.Unprotect(
                     File.ReadAllBytes(Config),
                     null,
                     DataProtectionScope.LocalMachine
                 );
-                bool matching;
+                string scope;
                 try
                 {
-                    matching = old.AsSpan()
-                        .StartsWith(Encoding.ASCII.GetBytes(Engine.Revision(saved) + "\n"));
+                    if (!old.AsSpan().StartsWith(Encoding.ASCII.GetBytes(saved.Revision + "\n")))
+                        return RuleUpdate.Stale;
+                    scope = RuleUpdate
+                        .Boundary.Inspect(Encoding.UTF8.GetString(old))
+                        .Stamp(saved.Scope);
                 }
                 finally
                 {
                     CryptographicOperations.ZeroMemory(old);
                 }
-                if (!matching)
-                    return RuleUpdate.Stale;
                 foreach (var pair in RuleHashes.Files)
                     Copy(pair.Key, Private, pair.Value);
                 Copy("Switch.exe", Root, Native.SwitchHash);
                 int result = RunSwitch("setup");
                 if (result != 0)
                     return result;
-                File.WriteAllText(ScopeFile, saved.Scope);
+                using var commit = PolicyStore.LockReviewed(review!.Token);
+                File.WriteAllText(ScopeFile, scope);
                 File.WriteAllText(RuleMarker, "RouteLock rule access v1");
                 return 0;
             }
@@ -961,7 +1094,7 @@ static partial class Machine
             return RunSwitch("setup");
         }
         if (action == "dns-update")
-            return UpdateDns(PolicyStore.Load());
+            return UpdateDns(reviewed!, prepared!, review!);
         if (action == "clear-cache")
         {
             if (State().Mode is not ("IDLE" or "OFF"))
@@ -981,25 +1114,11 @@ static partial class Machine
         }
         if (action is "install" or "trial" or "on")
         {
-            if (
-                action == "on"
-                && (ToggleAction(State().Mode) != "on" || Engine.OtherTunnelActive())
-            )
+            if (ToggleAction(State().Mode) != "on")
                 return 170;
             Secure();
-            Copy(Engine.CoreName, Private, Engine.Hash);
-            Copy(Xray.FileName, Private, Xray.Hash);
-            Copy("Guard.exe", Root, Native.Hash);
-            Copy("Switch.exe", Root, Native.SwitchHash);
-            var r = RunGuard("install");
-            if (r != 0)
-                return r;
-            if (RulesEnabled)
-                foreach (var pair in RuleHashes.Files)
-                    Copy(pair.Key, Private, pair.Value);
-            File.WriteAllText(ReadyFile, Engine.Hash);
             if (action == "install")
-                return 0;
+                return ProvisionCold(ReadyFile, InstallCold, null);
         }
         if (action == "keep")
             return RunGuard(action);
@@ -1007,36 +1126,53 @@ static partial class Machine
         {
             if (Engine.OtherTunnelActive())
                 return 170;
-            var p = PolicyStore.Load();
-            p.Validate();
+            var p = reviewed!;
+            var plan = prepared!;
             if (action is "trial" or "on" && !p.CanStartRouting)
                 return 87;
             if (action == "apply")
-                return Ready(p.Id) && p.Profiles.ContainsKey(p.DefaultRoute)
-                    ? UpdateDns(p)
-                    : ApplyRoutes(p);
+                return Ready(plan.Id) && plan.Profiles.ContainsKey(plan.DefaultRoute)
+                    ? UpdateDns(p, plan, review!)
+                    : ApplyRoutes(p, plan, review!);
             if (action == "resume")
-                VerifyRouter(RequiresScopedRouter(p));
-            var enc = CompileConfig(p, out var gateway);
-            var tmp = Path.Combine(Private, Guid.NewGuid().ToString("N") + ".tmp");
-            File.WriteAllBytes(tmp, enc);
-            if (action is "trial" or "on")
+                VerifyRouter(plan.RequiresCurrentRouter);
+            // Validate the new plans, including any local listeners, before
+            // invalidating the previous installation or changing its files.
+            bool cold = action is "trial" or "on";
+            var enc = CompileConfig(plan, out var gateway, out var scope, cold);
+            void Commit()
             {
-                using var account = WindowsIdentity.GetCurrent();
-                File.WriteAllText(
-                    Path.Combine(Private, "logs.sid"),
-                    account.User!.Value,
-                    Encoding.ASCII
-                );
+                using var locked = PolicyStore.LockReviewed(review!.Token);
+                var tmp = Path.Combine(Private, Guid.NewGuid().ToString("N") + ".tmp");
+                File.WriteAllBytes(tmp, enc);
+                if (cold)
+                {
+                    using var account = WindowsIdentity.GetCurrent();
+                    File.WriteAllText(
+                        Path.Combine(Private, "logs.sid"),
+                        account.User!.Value,
+                        Encoding.ASCII
+                    );
+                }
+                if (RulesEnabled)
+                    File.WriteAllText(ScopeFile, "");
+                File.Move(tmp, Config, true);
+                SavePingGateway(gateway);
+                if (RulesEnabled)
+                    File.WriteAllText(ScopeFile, scope);
             }
-            if (RulesEnabled)
-                File.WriteAllText(ScopeFile, "");
-            File.Move(tmp, Config, true);
-            SavePingGateway(gateway);
-            if (RulesEnabled)
-                File.WriteAllText(ScopeFile, p.Scope);
-            if (action == "on")
-                return RunSwitch("admin-on", Engine.Revision(p));
+            if (cold)
+            {
+                if (ToggleAction(State().Mode) != "on" || Engine.OtherTunnelActive())
+                    return 170;
+                int result = ProvisionCold(ReadyFile, InstallCold, Commit);
+                if (result != 0)
+                    return result;
+                if (action == "on")
+                    return RunSwitch("admin-on", plan.Revision);
+            }
+            else
+                Commit();
         }
         var pause = Path.Combine(Private, "pause");
         if (action == "pause")
@@ -1046,11 +1182,11 @@ static partial class Machine
         return RunGuard(action == "trial" ? "trial" : "apply");
     }
 
-    public static async Task Request(string action)
+    public static async Task Request(string action, ApplyReview? review = null)
     {
         if (
             action is "apply" or "resume" or "dns-update" or "rule-controls"
-            && MissingScopedRouter(PolicyStore.Load())
+            && await Task.Run(() => MissingScopedRouter(PolicyStore.Load()))
         )
             throw new Exception(ScopedUpdateMessage);
         try
@@ -1062,6 +1198,13 @@ static partial class Machine
                 Verb = "runas",
                 ArgumentList = { "--admin", action },
             };
+            if (ApplyReview.Required(action))
+            {
+                if (review == null)
+                    throw new IOException(PolicyStore.ChangedMessage);
+                start.ArgumentList.Add("--review");
+                start.ArgumentList.Add(review.Encode());
+            }
             if (action == "router-update")
             {
                 using var account = WindowsIdentity.GetCurrent();
@@ -1071,6 +1214,12 @@ static partial class Machine
             await proc.WaitForExitAsync();
             if (action is EarlyUpdatesOn or EarlyUpdatesOff && proc.ExitCode != 0)
                 throw new IOException($"Could not save update settings (0x{proc.ExitCode:X8}).");
+            if (proc.ExitCode == 7211)
+                throw new IOException(
+                    "Happy restored the previous router files. Review Connection before trying again."
+                );
+            if (action == "repair" && proc.ExitCode == Unchanged)
+                throw new IOException("There is no pending router recovery.");
             if (action == "router-update" && proc.ExitCode != 0)
                 throw new Exception(
                     proc.ExitCode switch
@@ -1082,6 +1231,8 @@ static partial class Machine
                         _ => "Could not start the router update. Check Connection and try again.",
                     }
                 );
+            if (proc.ExitCode == ReviewChanged)
+                throw new IOException(PolicyStore.ChangedMessage);
             if (proc.ExitCode == RuleUpdate.Stale)
                 throw new Exception("Apply your pending settings first, then approve rule access.");
             if (action == "apply" && proc.ExitCode is Unchanged or Restored)

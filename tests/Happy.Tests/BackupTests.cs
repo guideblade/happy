@@ -44,7 +44,7 @@ internal static partial class Tests
                 "no hidden activation on restart"
             );
         }
-        var gateway = PingGateway.Create();
+        var gateway = SampleGateway;
         var reports = new BatchReport(1);
         Happy
             .Desktop.ServerPing.MeasureAll(
@@ -79,7 +79,7 @@ internal static partial class Tests
             p.Scope != scope && Engine.Revision(p) != revision,
             "explicit selection changes approval scope"
         );
-        plan = Engine.Plan(p, ping: PingGateway.Create()).Router;
+        plan = Engine.Plan(p, ping: gateway).Router;
         Expect(
             !plan.Contains("two.example.com") && plan.Contains("three.example.com"),
             "approved selection adopts new destinations"
@@ -108,6 +108,7 @@ internal static partial class Tests
             File.WriteAllText(Path.Combine(home, "Updates", "installer.exe"), "ignored");
             File.WriteAllText(Path.Combine(home, "other.txt"), "ignored");
             File.WriteAllText(Path.Combine(home, "accent.txt"), "#25B7F5");
+            File.WriteAllText(Path.Combine(home, "snow.txt"), "False");
             File.WriteAllText(Path.Combine(home, "log-retention.txt"), "60");
             File.WriteAllText(Path.Combine(home, "log-recording.txt"), "Always 15");
             Directory.CreateDirectory(Path.Combine(home, "Logs"));
@@ -130,10 +131,11 @@ internal static partial class Tests
                     && !File.Exists(Path.Combine(first, legacyOptIn))
                     && File.ReadAllText(Path.Combine(first, "Updates", "hide-release-notes.txt"))
                         == "True"
+                    && File.ReadAllText(Path.Combine(first, "snow.txt")) == "False"
                     && File.ReadAllText(Path.Combine(first, "log-retention.txt")) == "60"
                     && File.ReadAllText(Path.Combine(first, "log-recording.txt")) == "Always 15"
                     && !Directory.Exists(Path.Combine(first, "Logs"))
-                    && Directory.GetFiles(first, "*", SearchOption.AllDirectories).Length == 6,
+                    && Directory.GetFiles(first, "*", SearchOption.AllDirectories).Length == 7,
                 "only user settings are included"
             );
             Expect(

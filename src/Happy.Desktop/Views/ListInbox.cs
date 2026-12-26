@@ -158,7 +158,7 @@ public partial class Shell
                 // using it. Leave a due check due so the timer can try again.
                 if (busy || OwnedWindows.Count > 0)
                     return;
-                Change(
+                await ChangeAsync(
                     q =>
                     {
                         int index = q.Lists.FindIndex(l => l.Id == list.Id);

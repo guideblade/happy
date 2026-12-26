@@ -48,11 +48,53 @@ public partial class Shell
 
     sealed record RefreshPath(string Revision, string? Vpn = null);
 
+    // Do not turn a prediction into an observation. Several refreshes may use
+    // the same provider host. Never put the subscription URI into diagnostics.
+    void RefreshEvidence(string key, string active, string sid, string? requested = null)
+    {
+        if (
+            !policy.Feeds.TryGetValue(key, out var feed)
+            || !Uri.TryCreate(feed.Source, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps
+        )
+            return;
+        var route = plan.Routes.Compare(
+            Environment.ProcessPath!,
+            uri.IdnHost,
+            uri.Port,
+            false,
+            sid
+        );
+        var lines = new List<string>
+        {
+            Tr("Windows account") + " · " + LogAccount(sid),
+            Tr("Router revision") + " · " + (active == "" ? Tr("Unknown") : active),
+        };
+        if (requested != null)
+            lines.Add(Tr("Requested route") + " · " + RouteLabel(policy, requested));
+        else if (route != null)
+        {
+            var cause = route.Match == null ? Tr("Default") : Tr(route.Match.Type);
+            if (route.Match?.UserSid is { } owner)
+                cause += " · " + LogAccount(owner);
+            else if (route.Match != null)
+                cause += " · " + Tr("Global");
+            lines.Add(
+                Tr("Saved rule prediction") + " · " + RouteLabel(policy, route.Via) + " · " + cause
+            );
+        }
+        if (active != id)
+            lines.Add(Tr("The saved routes are not active."));
+        string text = string.Join("\n", lines);
+        Notice.ToolTip = text;
+        System.Windows.Automation.AutomationProperties.SetHelpText(Notice, text);
+    }
+
     async Task<Subscription> FetchThroughVpn(
         string url,
         bool registered,
         string via,
-        string revision
+        Func<bool> ready
     )
     {
         var payload = policy.Profiles[via];
@@ -60,7 +102,7 @@ public partial class Shell
         return await Task.Run(
             async () =>
             {
-                if (!HasAppliedRoutes(revision) || Machine.ReadPingGateway() is not { } gateway)
+                if (!ready() || Machine.ReadPingGateway() is not { } gateway)
                     throw new Exception("Routing changed. Try refreshing again.");
                 var loaded = await Subscription.FetchVia(
                     url,
@@ -68,9 +110,10 @@ public partial class Shell
                     via,
                     payload,
                     gateway,
-                    token
+                    token,
+                    ready
                 );
-                if (!HasAppliedRoutes(revision))
+                if (!ready())
                     throw new Exception("Routing changed. Try refreshing again.");
                 return loaded;
             },
@@ -146,7 +189,7 @@ public partial class Shell
             Finish(
                 w,
                 box,
-                () =>
+                async () =>
                 {
                     CheckRoute();
                     if (picker.SelectedValue is not string via)
@@ -154,7 +197,7 @@ public partial class Shell
                     if (!Once(via))
                     {
                         var rule = SubscriptionRouting.ExceptionFor(snapshot, key, app, sid, via);
-                        Change(copy => copy.Rules.Add(rule));
+                        await ChangeAsync(copy => copy.Rules.Add(rule));
                     }
                     chosen = via;
                 },

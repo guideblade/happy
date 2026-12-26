@@ -36,6 +36,16 @@ internal static partial class Tests
 
     static void TestLogHistory()
     {
+        var changes = new ObservedRevisions();
+        Expect(
+            !changes.Observe("A")
+                && !changes.Observe("")
+                && changes.Observe("B")
+                && !changes.Commit("A", "B")
+                && changes.Commit("B", "A")
+                && !changes.Observe("A"),
+            "an external Apply or local confirmation produces one boundary in either arrival order"
+        );
         TestLogAccountDefaults();
         var folder = Path.Combine(Path.GetTempPath(), "Happy archive", "Журнал");
         var open = Happy.Desktop.Shell.LogFolderStartInfo(folder);

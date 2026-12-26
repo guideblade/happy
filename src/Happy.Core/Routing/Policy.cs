@@ -83,7 +83,26 @@ public partial class Policy
         return key;
     }
 
-    public void Validate()
+    public void Validate() => ValidateRules(out _, out _);
+
+    // The editor mutates Policy while an edit is in progress. Only capture immutable
+    // snapshots explicitly, never cache a compiled result on the mutable document.
+    internal CompiledPolicy Compile()
+    {
+        var normalized = ValidateRules(out var effective, out var contributions);
+        var feeds = RoutingFeeds();
+        return new CompiledPolicy(
+            this,
+            effective,
+            normalized,
+            contributions,
+            RoutingId(effective, feeds),
+            RuleScope(feeds),
+            feeds
+        );
+    }
+
+    Rule[] ValidateRules(out Rule[] effective, out Dictionary<string, List<Rule>> contributions)
     {
         ValidateBook();
         if (
@@ -99,16 +118,32 @@ public partial class Policy
             || Rules.Any(r => r.Via is not ("Direct" or "Block") && !Profiles.ContainsKey(r.Via))
         )
             throw new Exception("One or more routes have no profile.");
-        // Disabled entries still reserve their matches and must be safe to re-enable.
-        static bool Duplicates(IEnumerable<Rule> rules) =>
-            rules
-                .Select(rule => rule.Clean())
-                .GroupBy(RuleGroup.Key, StringComparer.OrdinalIgnoreCase)
-                .Any(g => g.Count() > 1);
-        if (Duplicates(Rules) || (Lists.Count > 0 && Duplicates(EffectiveRules())))
-            throw new Exception("This match already exists. Edit its route instead.");
+        var personal = EnabledPersonalRules();
+        contributions = ListContributions(personal);
+        effective = [.. personal, .. contributions.Values.SelectMany(r => r)];
+        var normalized = new Rule[effective.Length];
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Reserve(Rule rule)
+        {
+            if (!keys.Add(RuleGroup.Key(rule)))
+                throw new Exception("This match already exists. Edit its route instead.");
+        }
+        // Disabled entries reserve personal matches, but no longer mask a list.
+        if (personal.Count != Rules.Count)
+        {
+            foreach (var rule in Rules)
+                Reserve(rule.Clean());
+            keys.Clear();
+        }
+        for (int i = 0; i < effective.Length; i++)
+        {
+            // ValidateBook has already checked that list entries are canonical.
+            normalized[i] = i < personal.Count ? effective[i].Clean() : effective[i];
+            Reserve(normalized[i]);
+        }
         foreach (var p in Profiles)
             Profile.Parse(p.Value, p.Key);
+        return normalized;
     }
 
     Dictionary<string, Subscription> RoutingFeeds() =>
@@ -116,36 +151,39 @@ public partial class Policy
 
     // Keep the exact old revision when every account inherits. Sorting makes
     // editing the same set of overrides in a different order a no-op.
-    object RoutingIdentity()
+    string RoutingId(Rule[] effective, Dictionary<string, Subscription> feeds)
     {
         var global = new
         {
-            Rules = EffectiveRules().ToList(),
+            Rules = effective,
             Profiles,
             Names,
             DefaultRoute,
-            Feeds = RoutingFeeds(),
+            Feeds = feeds,
             RememberMappings,
         };
-        return UserDefaults.Count == 0
-            ? global
-            : new
-            {
-                Policy = global,
-                UserDefaults = UserDefaults.OrderBy(pair => pair.Key, StringComparer.Ordinal),
-            };
+        object identity =
+            UserDefaults.Count == 0
+                ? global
+                : new
+                {
+                    Policy = global,
+                    UserDefaults = UserDefaults.OrderBy(pair => pair.Key, StringComparer.Ordinal),
+                };
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity)))[
+            ..16
+        ];
     }
 
     [System.Text.Json.Serialization.JsonIgnore]
-    public string Id =>
-        Convert.ToHexString(
-            SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(RoutingIdentity()))
-        )[..16];
+    public string Id => RoutingId(EffectiveRules().ToArray(), RoutingFeeds());
 
     internal bool HasTcpPing => Profiles.Values.Any(value => Profile.Kind(value) == "VLESS");
 
     [System.Text.Json.Serialization.JsonIgnore]
-    public string Scope =>
+    public string Scope => RuleScope(RoutingFeeds());
+
+    string RuleScope(Dictionary<string, Subscription> feeds) =>
         Convert.ToHexString(
             SHA256.HashData(
                 JsonSerializer.SerializeToUtf8Bytes(
@@ -155,14 +193,16 @@ public partial class Policy
                         TcpPing = HasTcpPing ? 2 : 0,
                         Profiles,
                         Names,
-                        Feeds = RoutingFeeds(),
+                        Feeds = feeds,
                         RememberMappings,
                     }
                 )
             )
         );
 
-    public byte[] Serialize() =>
+    public byte[] Serialize() => Serialize(Feeds);
+
+    internal byte[] Serialize(Dictionary<string, Subscription> storedFeeds) =>
         JsonSerializer.SerializeToUtf8Bytes(
             new
             {
@@ -171,7 +211,7 @@ public partial class Policy
                 Names,
                 DefaultRoute,
                 UserDefaults,
-                Feeds,
+                Feeds = storedFeeds,
                 RememberMappings,
                 Groups,
                 DisabledRouteGroups,

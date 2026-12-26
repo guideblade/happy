@@ -9,6 +9,8 @@ namespace Happy.Desktop;
 // A distinct window type keeps the editor's modal surfaces under one policy.
 internal sealed partial class EditorDialog : Window
 {
+    internal bool Writing { get; set; }
+
     internal EditorDialog()
     {
         ShowInTaskbar = false;
@@ -174,7 +176,7 @@ public partial class Shell
     void Finish(
         EditorDialog w,
         StackPanel box,
-        Action save,
+        Func<Task> save,
         string label = "Save",
         Action<Button>? configure = null
     )
@@ -195,17 +197,27 @@ public partial class Shell
         var cancel = Btn(Tr("Cancel"), w.Close);
         cancel.IsCancel = true;
         actions.Children.Add(cancel);
+        var opened = policy;
         var submit = Btn(
             Tr(label),
-            () =>
+            async () =>
             {
+                if (w.Writing)
+                    return;
+                w.Writing = true;
+                box.IsEnabled = false;
                 try
                 {
-                    save();
+                    if (opened != policy)
+                        throw new IOException(PolicyStore.ChangedMessage);
+                    await save();
+                    w.Writing = false;
                     w.Close();
                 }
                 catch (Exception ex)
                 {
+                    w.Writing = false;
+                    box.IsEnabled = true;
                     warning.Text = Problem(ex.Message);
                     warning.Visibility = Visibility.Visible;
                 }

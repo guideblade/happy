@@ -58,16 +58,43 @@ internal static class AppUpdates
         }
     }
 
-    internal static Task<(AppRelease? Release, DateTimeOffset? RetryAt)> Check(
-        CancellationToken token
-    ) =>
-        Check(
-            Current,
-            GetMetadata,
-            token,
-            redirect: GitHubDownload.Redirect,
-            earlyUpdates: Machine.EarlyUpdatesEnabled
+    // Only the automatic transfer in this same check may share its API result.
+    // Keep the proof separate from the release saved by the UI or compared at launch.
+    internal sealed class DownloadProof(AppRelease release, bool early, long started)
+    {
+        AppRelease? pending = release;
+
+        internal bool Consume(AppRelease candidate, Func<bool> earlyUpdates) =>
+            ReferenceEquals(Interlocked.Exchange(ref pending, null), candidate)
+            && Stopwatch.GetElapsedTime(started) <= TimeSpan.FromSeconds(30)
+            && candidate.Commit != null
+            && candidate.TagObject != null
+            && candidate.IsAvailable(DateTimeOffset.UtcNow)
+            && (!early || earlyUpdates());
+    }
+
+    internal static async Task<(
+        AppRelease? Release,
+        DateTimeOffset? RetryAt,
+        DownloadProof? Proof
+    )> Check(CancellationToken token)
+    {
+        long started = Stopwatch.GetTimestamp();
+        bool early = false;
+        var (release, retry) = await Check(
+                Current,
+                GetMetadata,
+                token,
+                redirect: GitHubDownload.Redirect,
+                earlyUpdates: () => early = Machine.EarlyUpdatesEnabled()
+            )
+            .ConfigureAwait(false);
+        return (
+            release,
+            retry,
+            release == null ? null : new DownloadProof(release, early, started)
         );
+    }
 
     static async Task<byte[]> GetMetadata(Uri url, CancellationToken token)
     {
@@ -248,7 +275,7 @@ internal static class AppUpdates
     // installer. Main can advance, but the approved tag and asset must agree.
     internal static async Task Revalidate(AppRelease expected, CancellationToken token)
     {
-        // Both download and launch require a fresh API proof, even during a cooldown.
+        // Explicit downloads and all launches require a new proof, even during a cooldown.
         var (current, _) = await Check(
                 Current,
                 GetMetadata,
@@ -378,10 +405,61 @@ internal sealed record AppRelease(Version Version, long Size, string Hash)
         }
     }
 
-    internal async Task Download(string folder, IProgress<int> progress, CancellationToken token)
+    internal async Task Download(
+        string folder,
+        IProgress<int> progress,
+        CancellationToken token,
+        AppUpdates.DownloadProof? proof = null
+    )
     {
-        await AppUpdates.Revalidate(this, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (proof?.Consume(this, Machine.EarlyUpdatesEnabled) != true)
+            await AppUpdates.Revalidate(this, token).ConfigureAwait(false);
+        await Transfer(
+                folder,
+                (output, ct) => GitHubDownload.CopyTo(Url, output, Size, ct, progress: progress),
+                token
+            )
+            .ConfigureAwait(false);
+    }
+
+    internal async Task Transfer(
+        string folder,
+        Func<Stream, CancellationToken, Task> copy,
+        CancellationToken token
+    )
+    {
         Directory.CreateDirectory(folder);
+        for (int attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                await TransferOnce(folder, copy, token).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex)
+                when (!token.IsCancellationRequested
+                    && ex
+                        is HttpIOException
+                            or HttpRequestException { StatusCode: null }
+                            or OperationCanceledException
+                            or EndOfStreamException
+                )
+            {
+                if (attempt != 0)
+                    throw new UpdateTransferException(ex);
+                await Task.Delay(400, token).ConfigureAwait(false);
+            }
+        }
+    }
+
+    async Task TransferOnce(
+        string folder,
+        Func<Stream, CancellationToken, Task> copy,
+        CancellationToken token
+    )
+    {
         string temp = Path.Combine(folder, Path.GetRandomFileName());
         try
         {
@@ -396,9 +474,9 @@ internal sealed record AppRelease(Version Version, long Size, string Hash)
                 )
             )
             {
-                await GitHubDownload
-                    .CopyTo(Url, output, Size, token, progress: progress)
-                    .ConfigureAwait(false);
+                await copy(output, token).ConfigureAwait(false);
+                if (output.Length < Size)
+                    throw new EndOfStreamException();
             }
             using (await OpenVerified(temp, token).ConfigureAwait(false))
                 token.ThrowIfCancellationRequested();
@@ -448,3 +526,6 @@ internal sealed record AppRelease(Version Version, long Size, string Hash)
         }
     }
 }
+
+internal sealed class UpdateTransferException(Exception inner)
+    : IOException("The update transfer was interrupted.", inner) { }

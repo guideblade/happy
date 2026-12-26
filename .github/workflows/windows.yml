@@ -22,6 +22,8 @@ jobs:
     outputs:
       version: ${{ steps.package.outputs.version }}
       sha256: ${{ steps.package.outputs.sha256 }}
+      guard_sha256: ${{ steps.package.outputs.guard_sha256 }}
+      switch_sha256: ${{ steps.package.outputs.switch_sha256 }}
       commit: ${{ steps.source.outputs.commit }}
       tag_object: ${{ steps.tag.outputs.object }}
     defaults:
@@ -82,12 +84,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
           SHA256: ${{ needs.build.outputs.sha256 }}
+          GUARD_SHA256: ${{ needs.build.outputs.guard_sha256 }}
+          SWITCH_SHA256: ${{ needs.build.outputs.switch_sha256 }}
           BUILT: ${{ needs.build.outputs.commit }}
           TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$VERSION" ]]
           [[ "$SHA256" =~ ^[0-9A-F]{64}$ ]]
+          [[ "$GUARD_SHA256" =~ ^[0-9A-F]{64}$ && "$SWITCH_SHA256" =~ ^[0-9A-F]{64}$ ]]
           file="Happy-Setup-$VERSION-x64.exe"
           cd installer
           printf '%s  %s\n' "$SHA256" "$file" | sha256sum --check --strict
@@ -135,15 +140,31 @@ jobs:
             echo
             echo "Download **$file** for Windows x64. It includes the .NET 10 Desktop Runtime."
             echo
-            echo "All Windows accounts on this PC can now read and edit the same routes, VPN credentials and rules. Account exceptions still apply. Upgrade from the account that owns your active configuration. Setup asks before sharing it."
+            echo "### What's new in Happy $VERSION"
+            echo
+            echo "- App rules now match Windows executable names and paths regardless of capitalization."
+            echo "- Subscription refreshes preserve your last five routing backups. Large rule updates can use Windows approval."
+            echo "- Logs show the recorded route alongside the saved rule prediction. Hover over a subscription error for more context."
+            echo "- Snow falls from December 22 through January 12. You can turn it off in Settings during that period."
+            echo
+            echo "**Upgrading while connected?** Choose **Update router** in the banner or **Logs** if offered. This enables the new matching and logging features. Connections may pause briefly. Review any pending edits before choosing **Apply changes**."
+            echo
+            echo "All Windows accounts on this PC can read and edit the same routes, VPN credentials and rules. If upgrading from separate account settings, run Setup from the account that owns your active configuration."
             echo
             echo "On first launch, choose **Add route** and import a subscription or single server. Happy starts disconnected."
             echo
-            echo "For a manual update, exit Happy from the tray. Your VPN can stay connected. The installer is unsigned."
+            echo "For a manual update, exit Happy from the tray in every Windows session. In 1.3.0 and later you can also press **Ctrl+Shift+Q**. Your VPN can stay connected. The installer is unsigned."
             echo
             echo "SHA-256 for $file"
             echo
             echo "    $SHA256"
+            echo
+            echo "<details><summary>Bundled Windows components (SHA-256)</summary>"
+            echo
+            echo "    Guard.exe  $GUARD_SHA256"
+            echo "    Switch.exe $SWITCH_SHA256"
+            echo
+            echo "</details>"
             echo
             echo "[sing-box source](https://github.com/SagerNet/sing-box/tree/v1.14.9) · [Windows router changes and build script]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/src/Router/Build.ps1) · [Xray-core source](https://github.com/XTLS/Xray-core/tree/v26.10.31)"
             echo

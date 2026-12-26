@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Pipes;
 using System.Security.Principal;
 
@@ -8,7 +9,7 @@ namespace Happy.Platform;
 internal sealed class TrafficMonitor : IDisposable
 {
     readonly CancellationTokenSource stop = new();
-    readonly Queue<TrafficEntry> entries = new();
+    readonly ObservationBuffer entries = new();
     volatile TrafficState state = TrafficState.Connecting;
     readonly Task worker;
     internal TrafficState State => state;
@@ -22,13 +23,56 @@ internal sealed class TrafficMonitor : IDisposable
         worker = Task.Run(() => Read(routes, stop.Token));
     }
 
-    internal TrafficEntry[] Drain()
+    internal TrafficEntry[] Drain() => entries.Drain();
+
+    // A disconnect can skip successful writes. The producer independently
+    // reports observations discarded before sequencing. Convert both counters
+    // into one per-row gap, and carry dropped rows to the next retained row.
+    internal sealed class ObservationBuffer
     {
-        lock (entries)
+        readonly Queue<TrafficEntry> queue = new();
+        string launch = "";
+        ulong sequence,
+            missed,
+            dropped;
+
+        static ulong Add(ulong a, ulong b) => ulong.MaxValue - a < b ? ulong.MaxValue : a + b;
+
+        internal void Enqueue(TrafficEntry entry)
         {
-            var batch = entries.ToArray();
-            entries.Clear();
-            return batch;
+            lock (queue)
+            {
+                if (entry.Launch.Length > 0)
+                {
+                    bool same = launch == entry.Launch;
+                    if (same && (entry.Sequence <= sequence || entry.Missed < missed))
+                        return;
+                    // Attaching to a running router starts a new observation
+                    // window. Earlier activity wasn't part of this recording.
+                    var gap = same ? Add(entry.Sequence - sequence - 1, entry.Missed - missed) : 0;
+                    (launch, sequence, missed) = (entry.Launch, entry.Sequence, entry.Missed);
+                    if (gap != entry.Missed)
+                        entry = entry with { Missed = gap };
+                }
+                if (queue.Count >= 4096)
+                    dropped = Add(dropped, Add(1, queue.Dequeue().Missed));
+                queue.Enqueue(entry);
+            }
+        }
+
+        internal TrafficEntry[] Drain()
+        {
+            lock (queue)
+            {
+                var batch = queue.ToArray();
+                queue.Clear();
+                if (dropped != 0)
+                {
+                    batch[0] = batch[0] with { Missed = Add(batch[0].Missed, dropped) };
+                    dropped = 0;
+                }
+                return batch;
+            }
         }
     }
 
@@ -88,7 +132,7 @@ internal sealed class TrafficMonitor : IDisposable
             TokenImpersonationLevel.Anonymous
         );
 
-    static async Task<(string Revision, bool Paused)> ReadHeader(
+    static async Task<(string Revision, bool Paused, string Launch)> ReadHeader(
         NamedPipeClientStream pipe,
         StreamReader stream,
         CancellationToken token
@@ -103,42 +147,47 @@ internal sealed class TrafficMonitor : IDisposable
         )
             throw new UnauthorizedAccessException();
 
-        var header = (await stream.ReadLineAsync(token))?.Split('\t');
-        if (header is not [var revision, "0" or "1"] || !RuleUpdate.Hex(revision, 16))
-            throw new IOException("Unrecognized observation stream.");
-        return (revision, header[1] == "1");
+        return ParseHeader(await stream.ReadLineAsync(token));
     }
 
-    internal static bool VerifySession(string revision, bool paused)
+    internal static (string Revision, bool Paused, string Launch) ParseHeader(string? line)
+    {
+        var header = line?.Split('\t');
+        if (
+            header is not [var revision, "0" or "1", ..]
+            || !RuleUpdate.Hex(revision, 16)
+            || header.Length > 3
+            || (header.Length == 3 && !RuleUpdate.Hex(header[2], 32))
+        )
+            throw new IOException("Unrecognized observation stream.");
+        return (revision, header[1] == "1", header.Length == 3 ? header[2] : "");
+    }
+
+    internal static bool VerifySession(string revision, bool paused, string? expectedLaunch = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         using var pipe = OpenPipe();
         using var stream = new StreamReader(pipe, Encoding.UTF8, false, 8192, true);
-        return ReadHeader(pipe, stream, timeout.Token).GetAwaiter().GetResult()
-            == (revision, paused);
+        var header = ReadHeader(pipe, stream, timeout.Token).GetAwaiter().GetResult();
+        return header.Revision == revision
+            && header.Paused == paused
+            && (expectedLaunch == null || header.Launch == expectedLaunch);
     }
 
     async Task Receive(RouteSnapshot routes, CancellationToken token)
     {
         using var pipe = OpenPipe();
         using var stream = new StreamReader(pipe, Encoding.UTF8, false, 8192, true);
-        var (revision, paused) = await ReadHeader(pipe, stream, token);
+        var (revision, paused, launch) = await ReadHeader(pipe, stream, token);
         var owners = new TrafficOwners();
         state = TrafficState.Live;
         while (!token.IsCancellationRequested && await stream.ReadLineAsync(token) is { } line)
         {
             if (line.Length == 0)
                 continue;
-            var entry = Decode(line, owners, routes, revision, paused);
-            if (entry == null)
-                continue;
-            lock (entries)
-            {
-                // Bound the handoff between UI ticks independently of timeline retention.
-                if (entries.Count >= 4096)
-                    entries.Dequeue();
+            var entry = Decode(line, owners, routes, revision, paused, launch);
+            if (entry != null)
                 entries.Enqueue(entry);
-            }
         }
     }
 
@@ -147,15 +196,36 @@ internal sealed class TrafficMonitor : IDisposable
         TrafficOwners owners,
         RouteSnapshot routes,
         string revision,
-        bool paused
+        bool paused,
+        string launch = ""
     )
     {
         if (line.Length > 16384)
             return null;
         var fields = line.Split('\t');
+        bool structured = launch.Length > 0;
+        uint index = 0;
+        ulong sequence = 0,
+            missed = 0;
+        if (structured)
+        {
+            const NumberStyles number = NumberStyles.None;
+            var invariant = CultureInfo.InvariantCulture;
+            if (
+                fields.Length != 12
+                || !RuleUpdate.Hex(launch, 32)
+                || !uint.TryParse(fields[9], number, invariant, out index)
+                || !ulong.TryParse(fields[10], number, invariant, out sequence)
+                || sequence == 0
+                || !ulong.TryParse(fields[11], number, invariant, out missed)
+            )
+                return null;
+        }
+        else if (fields.Length is not (8 or 9))
+            return null;
+        var sid = fields.Length == 8 || (structured && fields[8].Length == 0) ? null : fields[8];
         if (
-            fields.Length > 9
-            || fields
+            fields
                 is not [
                     var stamp,
                     var network,
@@ -167,7 +237,7 @@ internal sealed class TrafficMonitor : IDisposable
                     var fallback,
                     ..,
                 ]
-            || (fields.Length == 9 && (fields[8].Length > 68 || !Rule.ValidAccount(fields[8])))
+            || (sid != null && (sid.Length > 68 || !Rule.ValidAccount(sid)))
             || !long.TryParse(stamp, out long tick)
             || tick < 0
             || network is not ("tcp" or "udp")
@@ -190,12 +260,12 @@ internal sealed class TrafficMonitor : IDisposable
         // A short-lived process may already be gone. Trust the router's
         // account only for the exact same executable, never over a token.
         if (
-            fields.Length == 9
+            sid != null
             && app.UserSid == null
             && path.Length != 0
             && path.Equals(app.Path, StringComparison.OrdinalIgnoreCase)
         )
-            app = app with { UserSid = fields[8] };
+            app = app with { UserSid = sid };
         // Keep the original IP tuple for Windows. Use the recovered hostname
         // only for the display and comparison against domain rules.
         var destination = domain == "" ? target : $"{domain}:{remote.Port}";
@@ -210,7 +280,11 @@ internal sealed class TrafficMonitor : IDisposable
             null,
             TrafficIssue.None,
             Revision: revision,
-            Paused: paused
+            Paused: paused,
+            Launch: launch,
+            RuleIndex: structured ? index : null,
+            Sequence: sequence,
+            Missed: missed
         ).Review(routes);
     }
 }

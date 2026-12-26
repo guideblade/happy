@@ -71,7 +71,10 @@ static void upgradeService(wstring_view command)
     if (command == L"upgrade-start")
     {
         if (state.dwCurrentState == SERVICE_STOPPED)
-            win(StartServiceW(live.svcHandle, 0, nullptr));
+        {
+            const wchar_t *args[] = {L"upgrade"};
+            win(StartServiceW(live.svcHandle, 1, args));
+        }
         else if (state.dwCurrentState != SERVICE_RUNNING)
             throw DWORD(ERROR_INVALID_STATE);
         return;

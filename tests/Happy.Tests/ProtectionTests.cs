@@ -7,6 +7,52 @@ internal static partial class Tests
 {
     private static void TestApplyProgress()
     {
+        var builds = Machine.PublishedRouters;
+        Expect(
+            builds.Length > 0
+                && builds.Select(b => b.Version).Distinct().Count() == builds.Length
+                && builds.All(b =>
+                    Version.TryParse(b.Version, out _)
+                    && RuleUpdate.Hex(b.Installer, 64)
+                    && RuleUpdate.Hex(b.Guard, 64)
+                    && RuleUpdate.Hex(b.Switch, 64)
+                    && b.Guard != b.Switch
+                ),
+            "each compatible published build has an unambiguous pair of Windows components"
+        );
+        foreach (var state in new[] { "READY", "DIRECT" })
+        {
+            Shell.BannerAction Next(
+                bool older,
+                bool pending,
+                bool requiresRouter = true,
+                bool updating = false
+            ) => Shell.NextAction("ON", state, pending, false, older, requiresRouter, updating);
+            Expect(
+                Next(true, false) == Shell.BannerAction.Router
+                    && Next(false, false) == Shell.BannerAction.None,
+                "an editor-only update must not invent a policy edit"
+            );
+            Expect(
+                Next(true, true) == Shell.BannerAction.Router
+                    && Next(false, true) == Shell.BannerAction.Apply,
+                "updating an older engine leaves edits pending for separate approval"
+            );
+            Expect(
+                Next(true, true, false) == Shell.BannerAction.Apply
+                    && Next(true, true, true, true) == Shell.BannerAction.None,
+                "compatible rules can be applied without a duplicate update prompt"
+            );
+        }
+        Expect(
+            Shell.NextAction("TRIAL", "READY", false, false, true, true, false)
+                == Shell.BannerAction.None
+                && Shell.NextAction("ON", "WAIT", true, false, true, true, false)
+                    == Shell.BannerAction.None
+                && Shell.NextAction("ON", "READY", true, true, false, true, false)
+                    == Shell.BannerAction.Dns,
+            "only stable persistent sessions offer a router update and DNS migration remains distinct"
+        );
         var apply = new Shell.ApplyProgress();
         Expect(apply.Observe("ON", "READY"), "fade during validation");
         Expect(!Shell.CanApply("ON", "READY", true, false, true), "hide duplicate apply");
@@ -30,29 +76,76 @@ internal static partial class Tests
     private static void TestRouteReload()
     {
         var expected = ("ON", "READY", "new");
+        var previous = new RouterHeartbeat("ON", "READY", "old", "old-launch", 12);
         int polls = 0;
+        RouterHeartbeat Sample(string mode, string state, string rev) =>
+            new(mode, state, rev, "new-launch", ++polls);
         Expect(
-            Machine.ConfirmReload(expected, () =>
-                (++polls) switch
+            RouterHeartbeat.Confirm(expected, previous, () =>
+                polls switch
                 {
-                    <= 3 => ("ON", "READY", "old"),
-                    <= 7 => expected,
-                    8 => ("ON", "WAIT", "new"),
-                    _ => expected,
+                    < 2 => Sample("ON", "READY", "old"),
+                    4 => Sample("ON", "WAIT", "new"),
+                    _ => Sample("ON", "READY", "new"),
                 }
-            ) && polls == 14,
-            "ignore the old revision and require sustained readiness after a restart"
+            )
+                && polls == 8,
+            "a wait resets sustained readiness"
+        );
+        var frozen = Sample("ON", "READY", "new");
+        Expect(
+            !RouterHeartbeat.Confirm(expected, previous, () => frozen)
+                && !RouterHeartbeat.Confirm(expected, previous, () =>
+                    frozen with
+                    {
+                        Launch = previous.Launch,
+                        Sequence = ++polls,
+                    }
+                )
+                && !RouterHeartbeat.Confirm(expected, previous, () =>
+                    frozen with
+                    {
+                        Launch = (++polls).ToString(),
+                    }
+                ),
+            "repeated reads, old launches and restart loops cannot confirm"
         );
         Expect(
-            !Machine.ConfirmReload(expected, () => ("ON", "DIRECT", "new"))
-                && Machine.ConfirmReload(("ON", "DIRECT", "new"), () => ("ON", "DIRECT", "new")),
+            !RouterHeartbeat.Confirm(expected, previous, () => Sample("ON", "DIRECT", "new"))
+                && RouterHeartbeat.Confirm(("ON", "DIRECT", "new"), previous, () =>
+                    Sample("ON", "DIRECT", "new")
+                ),
             "paused and active reloads cannot confirm each other"
         );
         polls = 0;
         Expect(
-            !Machine.ConfirmReload(expected, () => ++polls == 1 ? ("OFF", "", "") : expected)
-                && polls == 1,
-            "stop verification immediately on an emergency disconnect"
+            !RouterHeartbeat.Confirm(expected, previous, () => Sample("OFF", "", "")) && polls == 1,
+            "stop verification immediately on emergency disconnect"
+        );
+
+        var active = new RouterHeartbeat(
+            "ON",
+            "READY",
+            new string('A', 16),
+            new string('B', 32),
+            1
+        );
+        var review = ApplyReview.Capture(new string('C', 64), new string('D', 16), active);
+        Expect(
+            ApplyReview.Decode(review.Encode()) == review
+                && ApplyReview.Decode(review.Encode() + ".extra") == null
+                && review.Matches(review.Token, review.Target, active with { Sequence = 2 })
+                && !review.Matches(new string('E', 64), review.Target, active)
+                && !review.Matches(
+                    review.Token,
+                    review.Target,
+                    active with
+                    {
+                        Launch = new string('F', 32),
+                    }
+                )
+                && !review.Matches(review.Token, review.Target, active with { State = "DIRECT" }),
+            "review binds saved contents, active launch and pause state across elevation"
         );
 
         using var udp = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
@@ -76,13 +169,20 @@ internal static partial class Tests
         try
         {
             foreach (
-                var scenario in new[] { "restart loop", "recovery failed", "gateway failure", "success" }
+                var scenario in new[]
+                {
+                    "restart loop",
+                    "recovery failed",
+                    "gateway failure",
+                    "success",
+                }
             )
             {
                 File.WriteAllText(config, "old");
                 File.WriteAllText(scope, "old-scope");
                 string gateway = "old";
                 var attempts = new List<(bool Applying, string Revision)>();
+                int replacementPolls = 0;
                 polls = 0;
                 var result = Machine.SwapRoutes(
                     config,
@@ -93,16 +193,22 @@ internal static partial class Tests
                     {
                         var revision = Encoding.UTF8.GetString(File.ReadAllBytes(config));
                         attempts.Add((updated, revision));
-                        return Machine.ConfirmReload(("ON", "READY", updated ? "new" : "old"), () =>
-                        {
-                            if (scenario == "recovery failed")
-                                return ("ON", "WAIT", revision);
-                            if (updated && scenario == "restart loop")
-                                return ++polls % 2 == 0
-                                    ? ("ON", "WAIT", revision)
-                                    : ("ERROR", "1067", "");
-                            return ("ON", "READY", revision);
-                        });
+                        return RouterHeartbeat.Confirm(
+                            ("ON", "READY", updated ? "new" : "old"),
+                            previous,
+                            () =>
+                            {
+                                if (updated)
+                                    ++replacementPolls;
+                                if (scenario == "recovery failed")
+                                    return Sample("ON", "WAIT", revision);
+                                if (updated && scenario == "restart loop")
+                                    return polls % 2 == 0
+                                        ? Sample("ON", "WAIT", revision)
+                                        : Sample("ERROR", "1067", "");
+                                return Sample("ON", "READY", revision);
+                            }
+                        );
                     },
                     () =>
                     {
@@ -115,16 +221,19 @@ internal static partial class Tests
                 (bool, string)[] sequence = success
                     ? [(true, "new")]
                     : [(true, "new"), (false, "old")];
-                int expectedResult = success ? 0
+                int expectedResult =
+                    success ? 0
                     : scenario == "recovery failed" ? Machine.RecoveryUnverified
                     : Machine.Restored;
                 Expect(
                     result == expectedResult
                         && attempts.SequenceEqual(sequence)
-                        && File.ReadAllBytes(config).AsSpan().SequenceEqual(success ? "new"u8 : "old"u8)
+                        && File.ReadAllBytes(config)
+                            .AsSpan()
+                            .SequenceEqual(success ? "new"u8 : "old"u8)
                         && File.ReadAllText(scope) == (success ? "new-scope" : "old-scope")
                         && gateway == (success ? "new" : "old")
-                        && (scenario != "restart loop" || polls is > 0 and <= 42),
+                        && (scenario != "restart loop" || replacementPolls is > 0 and <= 42),
                     "bounded route reload with matching scope and ping gateway: " + scenario
                 );
             }

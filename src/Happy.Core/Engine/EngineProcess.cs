@@ -63,12 +63,18 @@ static partial class Engine
             );
     }
 
-    public static (JsonObject inbound, Uri proxy, NetworkCredential auth) Local()
+    internal static int LoopbackPort()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    public static (JsonObject inbound, Uri proxy, NetworkCredential auth) Local() =>
+        Local(LoopbackPort());
+
+    internal static (JsonObject inbound, Uri proxy, NetworkCredential auth) Local(int port)
+    {
         var pw = Guid.NewGuid().ToString("N");
         var auth = new NetworkCredential("check", pw);
         return (
@@ -164,20 +170,10 @@ static partial class Engine
             proc.BeginOutputReadLine();
             try
             {
-                for (int i = 0; i < 60; i++)
+                using (var startup = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
-                    if (proc.HasExited || helper?.HasExited == true)
-                        throw new Exception("Engine failed to start.");
-                    try
-                    {
-                        using var client = new TcpClient();
-                        await client.ConnectAsync(IPAddress.Loopback, local.proxy.Port, token);
-                        break;
-                    }
-                    catch (SocketException) when (i < 59)
-                    {
-                        await Task.Delay(80, token);
-                    }
+                    startup.CancelAfter(TimeSpan.FromSeconds(5));
+                    await VpnLatency.WaitForListener(proc, local.proxy.Port, startup.Token, helper);
                 }
                 using HttpClient c = new(
                     new HttpClientHandler
@@ -204,6 +200,10 @@ static partial class Engine
                     throw new Exception();
                 }
                 return response.StatusCode;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(token);
             }
             catch (Exception e) when (site == null)
             {

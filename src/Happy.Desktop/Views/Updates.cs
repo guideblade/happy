@@ -8,6 +8,16 @@ namespace Happy.Desktop;
 public partial class Shell
 {
     const string UpdateRateLimit = "GitHub rate limit. Retry at {0}.";
+    const string OccupiedSessions = "Exit Happy in Windows sessions {0} before installing.";
+    string blockingSessions = "";
+    bool handoffPending;
+
+    enum InstallOutcome
+    {
+        Skipped,
+        Deferred,
+        Started,
+    }
 
     UpdateMode updateMode = UpdateMode.Check;
     AppRelease? appRelease;
@@ -277,6 +287,7 @@ public partial class Shell
         updateWork = work;
         updateError = "";
         bool downloading = false;
+        AppUpdates.DownloadProof? proof = null;
         try
         {
             if (check)
@@ -286,7 +297,8 @@ public partial class Shell
                 lastUpdateCheck = null;
                 updateActivity = "Checking GitHub…";
                 ShowAppUpdate();
-                var (found, retryAt) = await AppUpdates.Check(timed.Token);
+                var (found, retryAt, fresh) = await AppUpdates.Check(timed.Token);
+                proof = fresh;
                 timed.Token.ThrowIfCancellationRequested();
                 AcceptAppUpdate(found, retryAt);
                 if (found == null)
@@ -331,7 +343,7 @@ public partial class Shell
                     downloadPercent = value;
                     ShowAppUpdate();
                 });
-                await release.Download(AppUpdates.Folder, progress, timed.Token);
+                await release.Download(AppUpdates.Folder, progress, timed.Token, proof);
                 timed.Token.ThrowIfCancellationRequested();
                 updateReady = true;
             }
@@ -341,6 +353,13 @@ public partial class Shell
         catch (GitHubRateLimitException limit)
         {
             UpdateFailed(limit);
+        }
+        catch (UpdateTransferException) when (downloading)
+        {
+            // Keep the offer until its original expiry. A manual retry still
+            // revalidates the release and never inherits the one-check proof.
+            updateError = "Couldn’t download the update. Try again later.";
+            nextUpdateCheck = DateTimeOffset.UtcNow.AddHours(1);
         }
         catch (Exception ex)
         {
@@ -363,6 +382,8 @@ public partial class Shell
         !busy
         && applying == null
         && !refreshingFeeds
+        && !editingLogRule
+        && !changingEarlyUpdates
         && !scanning
         && checking.Count == 0
         && !Overlay.IsVisible
@@ -382,7 +403,7 @@ public partial class Shell
         && lastMode != "TRIAL"
         && EditorIdle();
 
-    async Task InstallAppUpdate(string after)
+    async Task<InstallOutcome> InstallAppUpdate(string after)
     {
         if (
             updateWork != null
@@ -391,13 +412,18 @@ public partial class Shell
             || !release.IsAvailable(DateTimeOffset.UtcNow)
             || exiting
         )
-            return;
+            return InstallOutcome.Skipped;
         using var work = new CancellationTokenSource();
+        long activation = editorActivation;
+        var requestedMode = updateMode;
+        bool requestedEarly = earlyUpdates;
+        handoffPending = true;
         updateWork = work;
         updateActivity = "Verifying installer…";
         updateError = "";
         ShowAppUpdate();
         bool verified = false;
+        bool launched = false;
         try
         {
             // Keep a read-only sharing lock through CreateProcess. A user can
@@ -408,19 +434,51 @@ public partial class Shell
             await AppUpdates.Revalidate(release, timed.Token);
             timed.Token.ThrowIfCancellationRequested();
             verified = true;
-            if (exiting || work.IsCancellationRequested || after == "tray" && IsVisible)
-                return;
-            if (
-                after != "restart"
-                && !release.Automatic(updateMode, UpdateMode.Install, AppUpdates.Current)
-            )
-                return;
-            if (!EditorIdle() || after != "restart" && lastMode == "TRIAL")
+            bool MayClose() =>
+                EditorReservation.CanClose(
+                    EditorIdle() && (after == "restart" || lastMode != "TRIAL"),
+                    exiting,
+                    work.IsCancellationRequested,
+                    activation != editorActivation || after == "tray" && IsVisible
+                );
+            bool Eligible() =>
+                updateReady
+                && ReferenceEquals(appRelease, release)
+                && updateMode == requestedMode
+                && earlyUpdates == requestedEarly
+                && Machine.EarlyUpdatesEnabled() == requestedEarly
+                && release.IsAvailable(DateTimeOffset.UtcNow)
+                && (
+                    after == "restart"
+                    || release.Automatic(updateMode, UpdateMode.Install, AppUpdates.Current)
+                );
+            if (!Eligible())
+                return InstallOutcome.Skipped;
+            if (!MayClose())
             {
                 if (after == "restart")
                     updateError = "Finish the current task before installing.";
-                return;
+                return InstallOutcome.Deferred;
             }
+            using var reservation = EditorReservation.Reserve(
+                PolicyStore.SharedHome,
+                out var sessions
+            );
+            if (reservation == null)
+            {
+                blockingSessions = string.Join(", ", sessions);
+                updateError =
+                    sessions.Length > 0
+                        ? OccupiedSessions
+                        : "Exit Happy in other Windows sessions before installing.";
+                if (after == "exit")
+                    RestoreEditor();
+                return InstallOutcome.Deferred;
+            }
+            // Setup acquires a compatible read gate and signals before waiting for our
+            // PID. No other editor may start between verification and file replacement.
+            using var accepted = EditorReservation.Acknowledgment(out string ticket);
+            using var approval = EditorReservation.Approval(ticket);
             using var setup = Process.Start(
                 new ProcessStartInfo(installer.Name)
                 {
@@ -434,12 +492,24 @@ public partial class Shell
                         "/SP-",
                         Ru ? "/LANG=ru" : "/LANG=en",
                         $"/HAPPYPID={Environment.ProcessId}",
+                        "/HAPPYHANDOFF=" + ticket,
+                        "/HAPPYCONFIRM=1",
                         "/HAPPYUPDATE=" + after,
                     },
                 }
             ) ?? throw new IOException();
-            exiting = true;
-            Close();
+            launched = true;
+            if (!await Task.Run(() => accepted.WaitOne(TimeSpan.FromSeconds(20))))
+                throw new IOException();
+            // Setup already holds the approval handle. A later, unrelated exit
+            // cannot approve a handoff cancelled while waiting for elevation.
+            if (!EditorReservation.ApproveUpdate(approval, MayClose(), Eligible()))
+            {
+                updateError = "Finish the current task before installing.";
+                return InstallOutcome.Deferred;
+            }
+            CloseEditor();
+            return InstallOutcome.Started;
         }
         catch (OperationCanceledException) when (work.IsCancellationRequested) { }
         catch (GitHubRateLimitException limit)
@@ -462,11 +532,13 @@ public partial class Shell
         }
         finally
         {
+            handoffPending = false;
             updateActivity = "";
             updateWork = null;
             if (!exiting)
                 ShowAppUpdate();
         }
+        return launched ? InstallOutcome.Deferred : InstallOutcome.Skipped;
     }
 
     void ShowAppUpdate()
@@ -498,6 +570,8 @@ public partial class Shell
                     Tr(UpdateRateLimit),
                     nextUpdateCheck.ToLocalTime().ToString("HH:mm:ss", DisplayCulture)
                 )
+            : updateError == OccupiedSessions
+                ? string.Format(Tr(OccupiedSessions), blockingSessions)
             : updateError != "" ? Tr(updateError)
             : appRelease == null || !updateAvailable
                 ? lastUpdateCheck != null ? Tr("Happy is up to date.")

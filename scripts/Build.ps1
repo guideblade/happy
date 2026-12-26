@@ -7,6 +7,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$workspaceChecks = Join-Path $PSScriptRoot 'Check-Workspace.ps1'
+if (Test-Path -LiteralPath $workspaceChecks) { & $workspaceChecks }
 $root = Split-Path $PSScriptRoot -Parent
 $artifacts = Join-Path $root 'artifacts'
 $build = Join-Path $artifacts ('builds/' + [guid]::NewGuid().ToString('N'))
@@ -31,7 +33,7 @@ function Test-NativeComponent([string] $Name, [string] $Command) {
 }
 
 $expected = @{
-    'sing-box.exe' = 'E3C8ADDF51306EE3BEDDF8308325A86CCB6E50D199BD01DD5428DB43809EC97B'
+    'sing-box.exe' = & "$root/src/Router/Version.ps1"
     'xray.exe' = 'D5B558191CCCB1E92A5772B68B8CAB67717B26F634B0F15153215F65AE982A7E'
 }
 foreach ($name in $expected.Keys) {
@@ -84,7 +86,12 @@ if (-not $SkipTests) {
     foreach ($name in $expected.Keys) {
         Copy-Item -LiteralPath (Join-Path $package $name) -Destination $test
     }
-    dotnet (Join-Path $test 'Happy.Tests.dll')
+    $assembly = Join-Path $test 'Happy.Tests.dll'
+    if (Test-Path -LiteralPath $workspaceChecks) {
+        & $workspaceChecks -TestAssembly $assembly
+    } else {
+        dotnet $assembly
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
 }
 

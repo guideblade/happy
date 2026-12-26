@@ -20,23 +20,8 @@ static class RuleHost
     static readonly string Config = Path.Combine(Folder, "config.bin");
     static readonly string Root = Path.GetDirectoryName(Folder)!;
 
-    static (string Mode, string State, string Revision) Status()
-    {
-        try
-        {
-            var path = Path.Combine(Root, "status.txt");
-            var parts = File.ReadAllText(path).Trim().Split(' ');
-            if (parts[0] == "OFF")
-                return ("OFF", "", "");
-            if (
-                parts.Length >= 4
-                && (DateTime.UtcNow - File.GetLastWriteTimeUtc(path)).TotalSeconds <= 6
-            )
-                return (parts[0], parts[1], parts[3]);
-        }
-        catch { }
-        return ("", "", "");
-    }
+    static RouterHeartbeat Status() =>
+        RouterHeartbeat.Read(Path.Combine(Root, "status.txt"), out _);
 
     static bool Check(string json)
     {
@@ -76,7 +61,8 @@ static class RuleHost
     {
         try
         {
-            if (Status().Mode == "OFF")
+            var previous = Status();
+            if (previous.Mode == "OFF")
                 return false;
             using var proc = Process.Start(
                 new ProcessStartInfo(Path.Combine(Root, "Guard.exe"), "apply")
@@ -88,17 +74,11 @@ static class RuleHost
             )!;
             if (!proc.WaitForExit(4500) || proc.ExitCode != 0)
                 return false;
-            int confirmations = 0;
-            for (int i = 0; i < 36; i++)
+            return RouterHeartbeat.Confirm(("ON", state, expected), previous, () =>
             {
                 Thread.Sleep(350);
-                var status = Status();
-                if (status.Mode == "OFF")
-                    return false;
-                confirmations = status == ("ON", state, expected) ? confirmations + 1 : 0;
-                if (confirmations >= 4)
-                    return true;
-            }
+                return Status();
+            });
         }
         catch { }
         return false;
@@ -106,6 +86,12 @@ static class RuleHost
 
     static int Apply(RuleUpdate request)
     {
+        try
+        {
+            File.GetAttributes(Path.Combine(Folder, "router-upgrade.json"));
+            return RuleUpdate.Recovery;
+        }
+        catch (FileNotFoundException) { }
         foreach (
             var path in new[]
             {
@@ -119,21 +105,35 @@ static class RuleHost
         )
             if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
                 return RuleUpdate.Invalid;
-        if (File.ReadAllText(Path.Combine(Folder, "rules.scope")) != request.Scope)
+        if (
+            !RuleUpdate.Boundary.TryRead(
+                File.ReadAllText(Path.Combine(Folder, "rules.scope")),
+                request.Scope,
+                out var approved
+            )
+        )
             return RuleUpdate.ScopeChanged;
-        // Legacy routers accept the user matcher syntax but never resolve a
-        // Windows SID. Check the provisioned image before staging or applying.
+        // Syntax alone cannot prove SID support or Windows executable matching.
         if (
             request.UserDefaults is { Count: > 0 }
-            || request.Rules.Any(rule => rule.UserSid != null)
+            || request.Rules.Any(rule => rule.UserSid != null || rule.Type == "App")
         )
         {
             using var core = File.OpenRead(Path.Combine(Folder, "sing-box.exe"));
             var installed = Convert.ToHexString(SHA256.HashData(core));
-            if (File.ReadAllText(Path.Combine(Root, "ready.txt")) != installed)
+            if (
+                installed != RouterVersion.Hash
+                || File.ReadAllText(Path.Combine(Root, "ready.txt")) != installed
+            )
                 return RuleUpdate.Invalid;
         }
         var state = Status();
+        if (
+            request.Operation == "apply"
+            && (state.Launch.Length > 0 || request.ExpectedLaunch != null)
+            && (request.ExpectedLaunch != state.Launch || request.ExpectedState != state.State)
+        )
+            return RuleUpdate.Stale;
         bool stage = request.Operation == "stage";
         if (
             stage
@@ -156,7 +156,7 @@ static class RuleHost
         }
         if (!stage && !old.StartsWith(request.Previous + "\n", StringComparison.Ordinal))
             return RuleUpdate.Stale;
-        var updated = request.Rewrite(old);
+        var updated = request.Rewrite(old, approved);
         if (Encoding.UTF8.GetByteCount(updated) > 15990000)
             return RuleUpdate.Invalid;
         var lines = updated.Split('\n', 4);
@@ -192,7 +192,11 @@ static class RuleHost
                 f.Write(replacement);
                 f.Flush(true);
             }
-            if (Status() != state || !File.ReadAllBytes(Config).AsSpan().SequenceEqual(previous))
+            var current = Status();
+            if (
+                (current with { Sequence = state.Sequence }) != state
+                || !File.ReadAllBytes(Config).AsSpan().SequenceEqual(previous)
+            )
                 return RuleUpdate.Stale;
             File.Replace(temporary, Config, backup);
             if (stage || Reload(request.Revision, state.State))

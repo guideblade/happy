@@ -21,13 +21,13 @@ Happy checks that the latest stable release points to a commit on `main`. **Chec
 
 If GitHub limits requests, Happy can use the public releases page to confirm that the latest version is the same as yours or older. A newer version still requires verification through GitHub’s API. If the limit prevents verification, Settings shows the local retry time. Happy checks again then in automatic modes. In **Manual only**, select **Check now** at that time.
 
-The clock opens **Update history**. The circular arrows run **Check now**. When a check finds an update, **Download update** replaces the arrows for one hour. After that, check again to download the latest release. A verified download keeps **Install and restart** available.
+The clock opens **Update history**. The circular arrows run **Check now**. When a check finds an update, **Download update** replaces the arrows for one hour. After that, check again to download the latest release. A verified download keeps **Install and restart** available. If a download is interrupted, Happy retries once with a fresh file. You can also choose **Download update** again. Happy verifies the completed file before offering to install it.
 
 Use **Download update** above **Home** to jump to Settings and start the download. Once the installer is ready, that button reads **Update**. Selecting it starts installation and restarts the editor.
 
 **Download automatically** prepares the installer and waits for you to choose **Install and restart**. **Download and install** also installs when the editor is idle in the tray or when you exit. The editor returns to the tray after a background update. If you chose Exit, it stays closed. A major upgrade such as 1.x to 2.x always requires you to select both download and install. Happy checks the release again and verifies the installer against the SHA-256 published by GitHub before launching it. If GitHub cannot confirm the release, even a downloaded installer waits for a successful check. The installer is unsigned.
 
-Only the desktop app restarts during an update. The running VPN service, active routes and lockdown stay in place. To update or repair manually, select **Exit Happy** in the tray and run setup. Setup also works while connected. A replacement installer with the same version number requires a manual update.
+Only the desktop app restarts during an update. The running VPN service, active routes and lockdown stay in place. For a manual update, finish any open edits and choose **Exit Happy** in the tray in every Windows session. Starting with 1.3.0, you can also press **Ctrl+Shift+Q** in the editor and confirm. Closing the window normally leaves Happy in the tray. Setup waits for editors to exit and leaves a busy editor open. A replacement installer with the same version number requires a manual update.
 
 After an upgrade, **What’s new?** opens the next time you see the editor. It shows one section for each missed version, newest first. Starting in the tray keeps the notes unread. Select **Don’t show again** to stop these popups. Update checks and downloads continue on your chosen schedule.
 
@@ -40,10 +40,11 @@ Before removing Happy, switch off the connection and select **Exit Happy** in th
 Happy stores the shared configuration in `%ProgramFiles%\Happy Routing`. Windows DPAPI encrypts the files for this PC. Every local user can decrypt and change them.
 
 - `policy.bin` holds routes, rules, account overrides and subscription credentials.
-- `policy.1.bin` through `policy.5.bin` hold up to five earlier versions. Happy backs up the previous policy before saving a change. The newest backup is `policy.1.bin`.
+- `policy.1.bin` through `policy.5.bin` hold the last five shared edits. The newest backup is `policy.1.bin`.
+- `catalogs.bin` holds refreshed server lists. Refreshing a subscription leaves the selected server and the five policy backups intact. A missing catalog can be refreshed.
 - `installation.bin` stores the device seed used by subscriptions that require registration.
 
-To restore shared routes, exit Happy from the tray in every Windows session. On the same PC, keep a copy of the current `policy.bin` in a secure location, then copy the desired shared backup over `policy.bin`. Reopen Happy and review all routes and rules before applying changes. Restoring the file leaves the running router alone.
+To restore the most recent backup, run `& "$env:ProgramFiles\Happy\Happy.exe" --restore-policy 1` in PowerShell on the same PC. Choose a number from 1 to 5 for an older copy. Confirm the shared change. Happy validates the backup and saves the current version before restoring it. Review all accounts’ routes and rules before choosing **Apply changes**. The running connection stays unchanged until then.
 
 Each account keeps its language, accent, update preferences, recordings, session totals and pending domain checks in `%LOCALAPPDATA%\RouteLock`. Windows encrypts `domain-checks.bin` for that account. Setup backs up local settings in `Backups\Updates` before replacing the editor. To recover preferences, exit Happy and restore the relevant files from a timestamped folder under the same account. Any old `policy.bin` and `installation.bin` in this profile remain encrypted for the original account. They cannot replace the machine-encrypted files in the shared folder.
 
@@ -105,7 +106,7 @@ Use **Settings → Approve this account** to authorize the current Windows admin
 
 **Settings → Approve rule changes** extends that permission to app, domain, exact host and IP or CIDR rules. Windows asks once during setup, which leaves current routing in place. The saved configuration must match the installed one during setup. With permission enabled, choose **Apply changes** in the top banner after editing rules. New rules can direct traffic through existing routes, Direct or Block. You can also change defaults to approved VPN routes or Block. Applying changed settings that include any Direct default still requires Windows approval. When protection is off, rule edits take effect the next time you turn it on.
 
-The rule worker receives only routing data and revision identifiers over a temporary local pipe. It checks each match, limits destinations to approved routes, Direct and Block, and validates both the active and paused versions before replacing the encrypted settings. Updates are limited to 10,000 rules and 2 MB per request. Applying changes briefly interrupts existing connections. If the router cannot report the new revision, the worker attempts to restore the previous settings. The status check does not verify connectivity to every destination.
+The rule worker receives only routing data and revision identifiers over a temporary local pipe. It checks each match, limits destinations to approved routes, Direct and Block, and validates both the active and paused versions before replacing the encrypted settings. The worker accepts up to 10,000 rules and 10,000 account defaults in a request up to 2 MiB. Larger valid changes require separate Windows approval. Applying changes briefly interrupts existing connections. If the router cannot report the new revision, the worker attempts to restore the previous settings. The status check does not verify connectivity to every destination.
 
 Other local programs running as the same user can also turn off lockdown and, if authorized, redirect traffic outside a VPN. Choose **Settings → Remove rule access** to keep just the power switch permission. **Remove account access** revokes both. Neither action interrupts the current connection.
 
@@ -143,11 +144,12 @@ Open **Logs** while connected, then make a new connection in the app you want to
 
 If you updated Happy while connected and **Logs** offers **Update router**, choose it and approve the Windows prompt with the same account. Leave Happy switched on. The router restarts with lockdown in place, so internet access may pause briefly and apps may need to reconnect. The update keeps the active rules and VPN pause state. Pending edits remain pending. During a temporary test, choose **Stay connected** first if you intend to keep protection enabled.
 
-Happy checks the replacement and tries to restore the previous router if startup or log verification fails. If the router cannot be restored, check **Connection**. Turning Happy off or using Emergency Unlock removes lockdown.
+Happy tries to restore the previous router if startup or log verification fails. After an interrupted update, use the power switch and approve **Recover router** if offered. Review the recovered state before retrying. Emergency Unlock removes lockdown and recovery leaves it off.
 
 - **App route** always comes first. **Default (Paris)** means the app inherits Paris. **Paris** alone means the app has its own rule. Select the badge to edit the rule under **Routing rules** or start a new one with the app path filled in. Saving leaves the global default alone. After returning to Logs, use **Apply changes** when ready.
 - A second line shows when a connection took a different route. For one matching exception, Happy shows the domain, host or IP rule. With multiple exceptions, each route shows how many distinct rules matched. Expand the process to see which destinations matched them. **Recorded** shows a different route when the cause is uncertain, for example after a settings change.
 - On processes and connections, **Route** shows the decision when the connection opened. **Direct** bypasses the VPN. **Block** means the router rejected the connection. A decision alone cannot confirm delivery or the public IP seen by a site.
+- Hover over a recorded connection to compare the observed decision with the current saved rule. Older recordings may lack a revision. Missing observations count as gaps in the recording.
 - Expand an app, then a **Process** row. Each group heading shows the recorded route once for all connections below it, newest first. Direct and Block come first, followed by specific VPNs and the default. Select a group heading to collapse it. Its count keeps updating.
 - Open **Process details** to see the executable path, process ID and any recorded parent. This section starts collapsed. If paths differ across connections, Happy shows the differences beside the affected connections when you open the section.
 - Expand **Global** for shared installations. **Unknown** inside Global holds portable apps and paths Happy cannot classify. Each account has a separate section for apps installed in its Windows profile. Folding a section leaves the timeline unchanged.
@@ -230,6 +232,8 @@ If the provider returns HTTP 503, Happy retries once after a short wait unless t
 
 ### Recover a subscription route
 
+Hover over a subscription refresh error to check the Windows account, router revision and requested route or predicted saved rule when available. A prediction cannot tell you which route actually carried the request. A secure connection error alone does not identify the cause.
+
 If Happy cannot reach a subscription through the VPN that uses it, choose **Home → Choose route** on that VPN. Pick an eligible VLESS route and select **Refresh once** to use the active router’s approved gateway. Only this refresh uses that VPN. The selected server, routing rules and refresh schedule stay the same.
 
 **Direct creates a lasting exception.** Review the provider’s host before choosing **Save rule and refresh**. Once applied, every app running under your Windows account can reach that host outside the VPN, exposing your public IP address. The rule covers all paths on that host. VPNs that cannot handle a one-time retry also require a saved rule. To undo it, remove the **Exact host** rule (or **IP / CIDR** for a numeric address) under your account in **Routing rules** and apply the change.
@@ -256,11 +260,11 @@ The ID is reused on manual and scheduled refreshes for each approved route. To w
 
 Happy checks the account’s destination rules, Global destinations, the account’s app rules and Global apps, in that order. Within each scope, **Exact host** wins over domain suffixes. The longest domain suffix or network prefix wins. Full paths take precedence over executable names. Unmatched traffic uses the account’s default, which normally follows Global. If Windows cannot identify the process account, only Global rules and the Global default apply. Removing a VPN changes every rule that selected it to Block, including account defaults. There is no automatic failover to a different route.
 
-When a connected older router needs an upgrade, **Apply changes** takes you to **Logs**. Choose **Update router** and approve the Windows prompt. The connection may pause briefly. Your saved edits stay pending until you choose **Apply changes** again.
+When the top banner offers **Update router**, choose it there or in **Logs**. Confirm the brief interruption and approve the Windows prompt. Happy keeps the active configuration and pause state. If **Apply changes** appears afterward, review the saved edits and apply them separately.
 
 For example, choose a default VPN, route `example.org` through a second route, and use Direct for a single local app. A more specific rule for `private.example.org` can use a third route. These examples are illustrative. New installations contain no routes or exceptions.
 
-When the router is running, use **Apply changes** in the top banner to apply edits. Existing connections are interrupted when the engine restarts.
+When the router is running, use **Apply changes** in the top banner to apply edits. Existing connections are interrupted when the engine restarts. If a second editor changes the shared settings during approval, review the new settings and try again. A valid update with more than 10,000 rules, more than 10,000 account defaults or a request larger than 2 MiB needs Windows approval even with rule access enabled.
 
 ### Organize rules
 

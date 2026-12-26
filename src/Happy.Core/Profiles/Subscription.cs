@@ -179,6 +179,22 @@ public class Subscription
         return selected;
     }
 
+    internal Subscription WithSchedule(int hours)
+    {
+        var copy = (Subscription)MemberwiseClone();
+        copy.RefreshHours = hours;
+        return copy;
+    }
+
+    internal Subscription WithBaseline(Subscription approved)
+    {
+        var copy = WithSchedule(approved.RefreshHours);
+        copy.Source = approved.Source;
+        copy.Registered = approved.Registered;
+        copy.RoutingBaseline = approved.ForRevision();
+        return copy;
+    }
+
     bool SameList(Subscription other) =>
         Nodes
             .Select(n => (n.Data, n.Name))
@@ -229,11 +245,12 @@ public class Subscription
         string key,
         string payload,
         PingGateway gateway,
-        CancellationToken cancellation
+        CancellationToken cancellation,
+        Func<bool>? routeReady = null
     )
     {
         ArgumentNullException.ThrowIfNull(gateway);
-        return Fetch(url, registered, cancellation, (key, payload, gateway), null);
+        return Fetch(url, registered, cancellation, (key, payload, gateway), routeReady);
     }
 
     static async Task<Subscription> Fetch(
@@ -257,6 +274,8 @@ public class Subscription
         try
         {
             cancellation.ThrowIfCancellationRequested();
+            if (routeReady != null && !routeReady())
+                throw new ProviderNotice("Routing changed. Try refreshing again.");
             // One deadline covers starting the alternate route, redirects,
             // any retry and reading the entire HTTPS response.
             using var deadline = via.HasValue

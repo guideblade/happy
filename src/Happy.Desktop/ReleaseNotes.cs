@@ -11,6 +11,7 @@ internal static class ReleaseNotes
     // Keep older entries bundled so a skipped release is readable offline.
     internal static readonly ReleaseNote[] History =
     [
+        new(new Version(1, 3, 0), "Happy New Year!"),
         new(
             new Version(1, 2, 1),
             "All Windows accounts on this PC now share VPNs and routing rules. You can still set exceptions for each account.",

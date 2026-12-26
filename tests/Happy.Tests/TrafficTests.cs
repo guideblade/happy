@@ -116,6 +116,64 @@ internal static partial class Tests
                 is { App.UserSid: bob, Issue: TrafficIssue.None },
             "a router hint cannot replace a verified socket owner's account"
         );
+        const string launch = "ABCDEF0123456789ABCDEF0123456789";
+        Expect(
+            TrafficMonitor.ParseHeader($"{routes.Revision}\t1") == (routes.Revision, true, "")
+                && TrafficMonitor.ParseHeader($"{routes.Revision}\t0\t{launch}")
+                    == (routes.Revision, false, launch),
+            "legacy and generation-aware stream headers"
+        );
+        Fails<IOException>(
+            () => TrafficMonitor.ParseHeader($"{routes.Revision}\t0\tbad"),
+            "malformed generation must not become a legacy stream"
+        );
+        TrafficEntry? Structured(string tail, string generation = launch) =>
+            TrafficMonitor.Decode(
+                $"{TrafficMonitor.GetTickCount64()}\tudp\t10.0.0.1:50000\t203.0.113.7:443\t\t{editor}\t{personal}\t0\t{tail}",
+                verified,
+                routes,
+                routes.Revision,
+                false,
+                generation
+            );
+        var observed = Structured($"{alice}\t0\t11\t3")!;
+        Expect(
+            observed is { App.UserSid: bob, Launch: launch, RuleIndex: 0, Sequence: 11, Missed: 3 }
+                && Structured("\t10\t1\t0") is { App.UserSid: bob, RuleIndex: 10 }
+                && Structured("\t10\t1\t0", "") == null
+                && Structured(alice) == null,
+            "the observer keeps independent owner evidence and never mixes protocol versions"
+        );
+        foreach (
+            var malformed in new[] { "\t0\t0\t0", "\t-1\t2\t0", "\t0\t2\t-1", "\t0\t2\t0\tmore" }
+        )
+            Expect(Structured(malformed) == null, "invalid observation counters");
+        var buffer = new TrafficMonitor.ObservationBuffer();
+        buffer.Enqueue(observed);
+        Expect(buffer.Drain().Single().Missed == 0, "late attachment establishes the baseline");
+        buffer.Enqueue(observed); // replay
+        buffer.Enqueue(observed with { Sequence = 15, Missed = 5 });
+        buffer.Enqueue(observed with { Sequence = 16, Missed = 4 }); // counter went backwards
+        Expect(buffer.Drain().Single().Missed == 5, "three pipe gaps plus two producer drops");
+        buffer.Enqueue(observed with { Launch = new string('F', 32), Sequence = 1, Missed = 0 });
+        Expect(buffer.Drain().Single().Missed == 0, "new launches restart counters");
+        for (ulong i = 2; i <= 4098; i++)
+            buffer.Enqueue(
+                observed with
+                {
+                    Launch = new string('F', 32),
+                    Sequence = i,
+                    Missed = 2,
+                }
+            );
+        var overflow = buffer.Drain();
+        Expect(
+            overflow.Length == 4096
+                && overflow[0] is { Sequence: 3, Missed: 3 }
+                && overflow[^1].Missed == 0
+                && buffer.Drain().Length == 0,
+            "a discarded observation and its producer gap survive on the next retained row"
+        );
         Expect(
             unmatched is { Issue: TrafficIssue.None, Fallback: true, Expected.Match: null }
                 && unmatched.Expected.Via == normal,

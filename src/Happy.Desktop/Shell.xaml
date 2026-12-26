@@ -113,7 +113,7 @@
               <local:SignalRibbon x:Name="Wave" MaxHeight="64" />
             </Grid>
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-              <Button x:Name="Apply" VerticalAlignment="Center" Visibility="Collapsed" Click="ApplyChanges" Style="{StaticResource Primary}" Margin="0,0,8,0" ToolTip="{local:Ui 'Apply all saved changes. Connections may briefly drop.'}" />
+              <Button x:Name="Apply" VerticalAlignment="Center" Visibility="Collapsed" Click="ApplyChanges" Style="{StaticResource Primary}" Margin="0,0,8,0" />
               <Button x:Name="PowerSwitch" Click="SwitchPower" Style="{StaticResource BareButton}" VerticalAlignment="Center" Padding="4" Margin="0,0,10,0">
                 <Border x:Name="Signal" local:Hover.Kind="Switch" Width="58" Height="34" CornerRadius="17">
                   <Grid Margin="5">
@@ -343,6 +343,18 @@
                   </DockPanel>
                 </local:SmoothBorder>
                 <local:AccentPicker x:Name="ColorsPanel" />
+                <local:SmoothBorder x:Name="SnowfallCard" Style="{StaticResource Card}" Padding="0">
+                  <DockPanel Margin="{x:Static local:BorderMetrics.SettingsRowMargin}">
+                    <ToggleButton x:Name="SnowfallToggle" DockPanel.Dock="Right" Style="{StaticResource GroupSwitch}"
+                                  Margin="{x:Static local:BorderMetrics.SettingsSwitchMargin}"
+                                  AutomationProperties.Name="{local:Ui 'Snowfall'}"
+                                  AutomationProperties.HelpText="{local:Ui 'Snow falls from December 22 through January 12 when Windows animations are on.'}" />
+                    <StackPanel Style="{StaticResource SettingsHeading}" VerticalAlignment="Center" Margin="0,0,12,0">
+                      <Path Data="M12 2V22 M9 4L12 7L15 4 M9 20L12 17L15 20 M3 7L21 17 M3 17L21 7 M3 11L7 9V5 M17 5V9L21 11 M3 13L7 15V19 M17 19V15L21 13" Stroke="{StaticResource AccentIcon}" Style="{StaticResource Glyph}" Width="16" Height="16" Margin="0,0,9,0" />
+                      <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Snowfall'}" />
+                    </StackPanel>
+                  </DockPanel>
+                </local:SmoothBorder>
                 <local:SmoothBorder Style="{StaticResource Card}" Padding="0">
                   <StackPanel>
                     <Grid Style="{StaticResource SettingsRow}">
@@ -604,6 +616,7 @@
         </Grid>
       </DockPanel>
     </DockPanel>
+    <local:Snowfall x:Name="Snow" Grid.ColumnSpan="2" />
     <Border x:Name="Overlay" Grid.ColumnSpan="2" Visibility="Collapsed" Background="#080A0B" Focusable="True" FocusManager.IsFocusScope="True" KeyboardNavigation.TabNavigation="Cycle" />
   </Grid>
 </Window>

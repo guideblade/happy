@@ -45,7 +45,11 @@ internal sealed record TrafficEntry(
     string? RelatedPath = null,
     string Revision = "",
     bool Paused = false,
-    string? RecordedRouteName = null
+    string? RecordedRouteName = null,
+    string Launch = "",
+    uint? RuleIndex = null,
+    ulong Sequence = 0,
+    ulong Missed = 0
 )
 {
     internal string Host =>

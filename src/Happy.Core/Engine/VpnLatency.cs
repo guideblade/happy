@@ -8,23 +8,28 @@ namespace Happy.Core;
 internal sealed class VpnLatency : IDisposable
 {
     internal static readonly Uri Site = new("https://www.gstatic.com/generate_204");
-    readonly (JsonObject inbound, Uri proxy, NetworkCredential auth) local = Engine.Local();
+    readonly Lazy<(Uri Proxy, string Password, Xray Compatibility)> endpoint;
     readonly JsonArray users = [],
         inputs = [],
         rules = [],
         outbounds = [];
     readonly PingGateway? gateway;
-    readonly Xray compatibility;
     Process? router,
         helper;
 
-    internal VpnLatency(PingGateway? gateway)
+    internal VpnLatency(PingGateway? gateway, Func<int>? loopbackPort = null)
     {
         this.gateway = gateway;
-        compatibility = new Xray(local.inbound, gateway?.Port);
-        local.inbound["type"] = "socks";
-        local.inbound["users"] = users;
-        inputs.Add(local.inbound);
+        // A batch can contain only unapproved endpoints. Defer binding until
+        // the first eligible route and share even a failed bind across the batch.
+        endpoint = new(() =>
+        {
+            var local = Engine.Local(loopbackPort?.Invoke() ?? Engine.LoopbackPort());
+            local.inbound["type"] = "socks";
+            local.inbound["users"] = users;
+            inputs.Add(local.inbound);
+            return (local.proxy, local.auth.Password, new Xray(local.inbound, gateway?.Port));
+        });
         if (gateway == null)
             outbounds.Add(
                 new JsonObject
@@ -56,14 +61,15 @@ internal sealed class VpnLatency : IDisposable
             gateway.RouteThroughGateway(profile, via, user, options != null);
         }
         profile["tag"] = tag;
+        var local = endpoint.Value;
         var vpn =
             options == null
                 ? profile
-                : compatibility.Add(profile, options, inputs, rules, dialer, tcpOnly: true);
+                : local.Compatibility.Add(profile, options, inputs, rules, dialer, tcpOnly: true);
         if (via != null)
             outbounds.Add(via);
         outbounds.Add(vpn);
-        users.Add(new JsonObject { ["username"] = tag, ["password"] = local.auth.Password });
+        users.Add(new JsonObject { ["username"] = tag, ["password"] = local.Password });
         rules.Add(
             new JsonObject
             {
@@ -82,6 +88,9 @@ internal sealed class VpnLatency : IDisposable
     internal async Task Start(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (users.Count == 0)
+            throw new InvalidOperationException();
+        var local = endpoint.Value;
         rules.Add(new JsonObject { ["action"] = "reject" });
         var route = new JsonObject { ["rules"] = rules };
         var config = new JsonObject
@@ -100,7 +109,10 @@ internal sealed class VpnLatency : IDisposable
         }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        if (compatibility.FirstListener is int port && compatibility.Config() is { } xray)
+        if (
+            local.Compatibility.FirstListener is int port
+            && local.Compatibility.Config() is { } xray
+        )
         {
             helper = Xray.Start(xray, false);
             await WaitForListener(helper, port, timeout.Token);
@@ -108,12 +120,17 @@ internal sealed class VpnLatency : IDisposable
         router = Engine.Run(config.ToJsonString(), false);
         router.BeginErrorReadLine();
         router.BeginOutputReadLine();
-        await WaitForListener(router, local.proxy.Port, timeout.Token);
+        await WaitForListener(router, local.Proxy.Port, timeout.Token, helper);
     }
 
-    static async Task WaitForListener(Process process, int port, CancellationToken token)
+    internal static async Task WaitForListener(
+        Process process,
+        int port,
+        CancellationToken token,
+        Process? helper = null
+    )
     {
-        while (!process.HasExited)
+        while (!process.HasExited && helper?.HasExited != true)
         {
             // Windows can take seconds to fail a connect attempted before bind.
             // Wait for the loopback listener without opening a partial handshake.
@@ -131,7 +148,10 @@ internal sealed class VpnLatency : IDisposable
     }
 
     WebProxy Proxy(string tag) =>
-        new(local.proxy) { Credentials = new NetworkCredential(tag, local.auth.Password) };
+        new(endpoint.Value.Proxy)
+        {
+            Credentials = new NetworkCredential(tag, endpoint.Value.Password),
+        };
 
     // Only the provider's origin reaches the temporary router. The gateway
     // accepts the applied profile identity and fixes its outer destination.

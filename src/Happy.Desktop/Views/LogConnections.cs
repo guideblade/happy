@@ -404,10 +404,32 @@ public partial class Shell
     {
         var entry = batch.Latest;
         var cells = LogRow.Columns();
-        var destination = LogText(entry.Destination);
+        var destination = LogText(entry.Destination, showFullText: false);
         destination.FontFamily = AppFonts.Technical;
         destination.FontWeight = FontWeights.SemiBold;
         var stamp = LogStamp(batch);
+        var evidence = new List<string>
+        {
+            Tr("Recorded") + " · " + Observed(entry),
+            entry.Destination,
+        };
+        if (entry.App.UserSid is { } sid)
+            evidence.Add(Tr("Windows account") + " · " + LogAccount(sid));
+        evidence.Add(
+            Tr("Router revision")
+                + " · "
+                + (entry.Revision.Length == 0 ? Tr("Unknown") : entry.Revision)
+        );
+        if (entry.RuleIndex is uint index)
+            evidence.Add(Tr("Engine rule index") + " · " + index);
+        if (entry.Launch.Length != 0)
+            evidence.Add(Tr("Router session") + " · " + entry.Launch[..8] + " / " + entry.Sequence);
+        if (entry.Expected != null)
+            evidence.Add(Tr("Saved rule prediction") + " · " + Expected(entry));
+        if (entry.Missed != 0)
+            evidence.Add(Tr("Missed connections") + " · " + entry.Missed);
+        var details = string.Join("\n", evidence);
+        System.Windows.Automation.AutomationProperties.SetHelpText(destination, details);
         double offset = BorderMetrics.NestedOffset(depth);
         destination.Margin = new Thickness(offset, 0, 10, 0);
         destination.VerticalAlignment = VerticalAlignment.Center;
@@ -426,7 +448,12 @@ public partial class Shell
             Grid.SetColumnSpan(match, 2);
             cells.Children.Add(match);
         }
-        var body = new StackPanel { Children = { cells } };
+        var body = new StackPanel
+        {
+            Children = { cells },
+            ToolTip = details,
+            Background = Brushes.Transparent,
+        };
         void Note(string text, string color = "Muted")
         {
             var note = LogText(text, color, true);

@@ -271,7 +271,7 @@ public partial class Shell
         AddSource(box, origin, list.Source);
         if (list.Tags.Length > 1)
             box.Children.Add(Note(string.Join(", ", list.Tags)));
-        var active = policy.ListContributions()[list.Id].ToHashSet();
+        var active = plan.Contributions[list.Id].ToHashSet();
         ShowEntries(
             box,
             list.Entries.Select(s =>
@@ -426,7 +426,7 @@ public partial class Shell
         Guidance();
         if (!create)
         {
-            var remove = Btn(list.IsBlocking ? Tr("Remove list") : Tr("Unsubscribe"), () =>
+            var remove = Btn(list.IsBlocking ? Tr("Remove list") : Tr("Unsubscribe"), async () =>
             {
                 if (
                     !AskAbout(
@@ -438,9 +438,21 @@ public partial class Shell
                     )
                 )
                     return;
-                Change(q => q.Lists.RemoveAll(l => l.Id == list.Id));
-                SaveInbox();
-                w.Close();
+                try
+                {
+                    w.Writing = true;
+                    box.IsEnabled = false;
+                    await ChangeAsync(q => q.Lists.RemoveAll(l => l.Id == list.Id));
+                    SaveInbox();
+                    w.Writing = false;
+                    w.Close();
+                }
+                catch (Exception error)
+                {
+                    w.Writing = false;
+                    box.IsEnabled = true;
+                    Say(Problem(error.Message), true);
+                }
             });
             remove.Foreground = Paint("DangerText");
             remove.HorizontalAlignment = HorizontalAlignment.Left;
@@ -451,7 +463,7 @@ public partial class Shell
             w,
             box,
             () =>
-                Change(q =>
+                ChangeAsync(q =>
                 {
                     var updated = JsonSerializer.Deserialize<DomainList>(
                         JsonSerializer.SerializeToUtf8Bytes(list)
@@ -546,11 +558,11 @@ public partial class Shell
         Finish(
             w,
             box,
-            () =>
+            async () =>
             {
                 if (Pending(list) != change)
                     throw new Exception(Tr("The available update changed. Reopen the review."));
-                Change(q =>
+                await ChangeAsync(q =>
                 {
                     int i = q.Lists.FindIndex(l => l.Id == list.Id);
                     q.Lists[i] = change.Approved(q.Lists[i]);

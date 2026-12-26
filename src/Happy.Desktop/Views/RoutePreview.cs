@@ -7,6 +7,7 @@ namespace Happy.Desktop;
 public partial class Shell
 {
     CancellationTokenSource? siteCheck;
+    string? siteRevision;
 
     void CancelSiteCheck()
     {
@@ -17,6 +18,11 @@ public partial class Shell
 
     void RefreshSiteProfiles()
     {
+        // The revision includes profile labels, payloads and effective rules.
+        // An edit to notes alone must not terminate an independent website test.
+        if (siteRevision == id && SiteProfile.ItemsSource != null)
+            return;
+        siteRevision = id;
         CancelSiteCheck();
         var key = SiteProfile.SelectedValue as string;
         SiteProfile.ItemsSource = policy.Names.ToArray();

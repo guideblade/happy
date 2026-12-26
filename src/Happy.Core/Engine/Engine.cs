@@ -13,8 +13,8 @@ static partial class Engine
     // makes browsers classify an ordinary public subresource as a LAN request.
     public const string SyntheticV4 = "198.19.0.0/16";
     public const string SyntheticV6 = "2001:2:0:726c::/64";
-    public const string RetiredV4 = "198.18.0.0/16";
-    public const string RetiredV6 = "fc00:726c::/32";
+    public const string RetiredV4 = RuleUpdate.ProtectedLayoutV1.RetiredV4;
+    public const string RetiredV6 = RuleUpdate.ProtectedLayoutV1.RetiredV6;
 
     public static bool IsRetired(string host) =>
         IPAddress.TryParse(host, out var ip)
@@ -30,16 +30,13 @@ static partial class Engine
     public static string MapPath =>
         Path.Combine(Path.GetDirectoryName(OldMapPath)!, "mappings-v2.db");
 
-    public static string Revision(Policy p) =>
+    public static string Revision(Policy p) => Revision(p.Id, p.HasTcpPing);
+
+    internal static string Revision(string id, bool hasTcpPing) =>
         Convert.ToHexString(
             SHA256.HashData(
                 Encoding.ASCII.GetBytes(
-                    SyntheticV4
-                        + "|"
-                        + SyntheticV6
-                        + "|"
-                        + (p.HasTcpPing ? "tcp-ping-v2|" : "")
-                        + p.Id
+                    SyntheticV4 + "|" + SyntheticV6 + "|" + (hasTcpPing ? "tcp-ping-v2|" : "") + id
                 )
             )
         )[..16];
@@ -58,7 +55,7 @@ static partial class Engine
 
     public const string LegacyHash =
         "3B05BED4DCBFCAF2CEA3DE786486D8BCC0354582B104A31DB67C3A7C27FF9B2C";
-    public const string Hash = "E3C8ADDF51306EE3BEDDF8308325A86CCB6E50D199BD01DD5428DB43809EC97B";
+    public const string Hash = RouterVersion.Hash;
 
     public static void Verify(string path, string hash, params string[] compatible)
     {
@@ -101,7 +98,10 @@ static partial class Engine
         );
     }
 
-    public record Bundle(string Router, string? Compatibility);
+    public record Bundle(string Router, string? Compatibility)
+    {
+        internal int EditableStart { get; init; }
+    }
 
     public static string Build(
         Policy p,
@@ -118,9 +118,18 @@ static partial class Engine
         PingGateway? ping = null,
         PingGateway? probeVia = null,
         bool observeTraffic = true
+    ) => Plan(p.Compile(), paused, local, only, ping, probeVia, observeTraffic);
+
+    internal static Bundle Plan(
+        CompiledPolicy p,
+        bool paused = false,
+        JsonObject? local = null,
+        string? only = null,
+        PingGateway? ping = null,
+        PingGateway? probeVia = null,
+        bool observeTraffic = true
     )
     {
-        p.Validate();
         if (
             probeVia != null
             && (
@@ -234,16 +243,9 @@ static partial class Engine
                 outbounds.Add(options == null ? ob : compat.Add(ob, options, ins, rules));
             }
         }
-        ping?.Add(ins, rules, pingTargets, p.Feeds);
-        // Reject stale client addresses before user rules, including broad Direct rules.
-        // This does not affect a real hostname resolved on the outbound side.
-        rules.Add(
-            new JsonObject
-            {
-                ["ip_cidr"] = new JsonArray(RetiredV4, RetiredV6),
-                ["action"] = "reject",
-            }
-        );
+        ping?.Add(ins, rules, pingTargets, p.Alternatives);
+        RuleUpdate.ProtectedLayoutV1.AppendGuards(rules, tunnel: local == null);
+        int editableStart = rules.Count;
         if (local == null)
         {
             ins.Add(
@@ -260,8 +262,6 @@ static partial class Engine
                     ["mtu"] = 1400,
                 }
             );
-            rules.Add(new JsonObject { ["port"] = 53, ["action"] = "hijack-dns" });
-            rules.Add(new JsonObject { ["port"] = 853, ["action"] = "reject" });
         }
         else
             ins.Add(local);
@@ -306,6 +306,6 @@ static partial class Engine
         // Isolated profile probes must not open the service's cache.
         if (local == null && p.RememberMappings)
             j["experimental"] = MappingCache(MapPath);
-        return new(j.ToJsonString(), compat.Config());
+        return new(j.ToJsonString(), compat.Config()) { EditableStart = editableStart };
     }
 }

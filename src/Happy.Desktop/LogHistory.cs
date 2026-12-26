@@ -1,5 +1,28 @@
 namespace Happy.Desktop;
 
+// An observation can precede the local Apply reply, or come from a different
+// editor entirely. Ignore duplicate announcements and missing legacy evidence.
+internal sealed class ObservedRevisions
+{
+    string last = "";
+
+    internal bool Observe(string revision)
+    {
+        if (revision == "" || revision == last)
+            return false;
+        bool boundary = last.Length != 0;
+        last = revision;
+        return boundary;
+    }
+
+    internal bool Commit(string previous, string target)
+    {
+        if (last == "")
+            last = previous;
+        return Observe(target);
+    }
+}
+
 internal readonly record struct LogLevel(
     DateTimeOffset Time,
     int Count,
@@ -268,12 +291,9 @@ internal sealed class LogHistory
             {
                 for (int i = start; i < end; i++)
                 {
-                    // An archived decision has no saved policy revision. Compare
-                    // just the visible slice and leave its original route intact.
-                    if (
-                        items[i] is
-                        { Revision: "", Expected: null, Issue: TrafficIssue.SettingsChanged }
-                    )
+                    // Archives never store predicted rules. Compare the visible
+                    // slice against the saved plan, preserving the observed route.
+                    if (items[i] is { Expected: null, Issue: TrafficIssue.SettingsChanged })
                     {
                         var reviewed = items[i].Review(routes);
                         // A partial block can be visited again on the next drag.

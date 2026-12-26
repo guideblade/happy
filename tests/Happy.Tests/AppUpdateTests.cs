@@ -1,4 +1,6 @@
 using System.Net.Http;
+using System.Security.AccessControl;
+using System.Windows.Input;
 using Happy.Desktop;
 using Microsoft.Win32;
 
@@ -144,9 +146,129 @@ internal static partial class Tests
         );
     }
 
+    static void TestEditorReservation()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var root = folder.FullName;
+            using var first = EditorReservation.Enter(root, 1, 51);
+            using (var other = EditorReservation.Enter(root, 3, 72))
+            {
+                using var attempt = EditorReservation.Reserve(root, 51, out var blockers, [8, 3]);
+                Expect(
+                    first != null
+                        && other != null
+                        && attempt == null
+                        && blockers.SequenceEqual([3, 8]),
+                    "identify another editor session before handoff"
+                );
+            }
+            using (var gate = EditorReservation.Reserve(root, 51, out var remaining))
+            {
+                using var blocked = EditorReservation.Enter(root, 4, 83);
+                using var setup = File.Open(
+                    Path.Combine(root, "editor-update.lock"),
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read
+                );
+                Expect(
+                    gate != null && remaining.Length == 0 && blocked == null,
+                    "Setup and the editor can hold the gate together while new editors wait"
+                );
+            }
+            using var reopened = EditorReservation.Enter(root, 4, 83);
+            using var ready = EditorReservation.Acknowledgment(out string ticket);
+            using var approval = EditorReservation.Approval(ticket);
+            string name = @"Local\Happy.Update." + ticket;
+            using var sender = EventWaitHandleAcl.OpenExisting(name, EventWaitHandleRights.Modify);
+            using var setupWait = EventWaitHandleAcl.OpenExisting(
+                name + ".Approved",
+                EventWaitHandleRights.Synchronize
+            );
+            Expect(
+                !ready.WaitOne(0) && sender.Set() && ready.WaitOne(0) && !setupWait.WaitOne(0),
+                "installer readiness alone cannot authorize replacement"
+            );
+            Expect(
+                !EditorReservation.ApproveUpdate(approval, false, true)
+                    && !EditorReservation.ApproveUpdate(approval, true, false)
+                    && !setupWait.WaitOne(0),
+                "a cancelled handoff or revoked eligibility leaves Setup without approval"
+            );
+            Expect(
+                EditorReservation.ApproveUpdate(approval, true, true)
+                    && setupWait.WaitOne(0)
+                    && !setupWait.WaitOne(0),
+                "Setup can consume the editor's final approval exactly once"
+            );
+            Expect(
+                reopened != null
+                    && EditorReservation.CanClose(true, false, false, false)
+                    && !EditorReservation.CanClose(false, false, false, false)
+                    && !EditorReservation.CanClose(true, false, true, false)
+                    && !EditorReservation.CanClose(true, false, false, true),
+                "restore, edit or cancellation during verification prevents automatic closure"
+            );
+        }
+        finally
+        {
+            folder.Delete(true);
+        }
+    }
+
+    static void TestInstallExit()
+    {
+        const ModifierKeys chord = ModifierKeys.Control | ModifierKeys.Shift;
+        Expect(
+            Shell.ExitShortcut(Key.Q, chord, false)
+                && !Shell.ExitShortcut(Key.Q, chord, true)
+                && !Shell.ExitShortcut(Key.Q, ModifierKeys.Control, false)
+                && !Shell.ExitShortcut(Key.Q, chord | ModifierKeys.Alt, false)
+                && !Shell.ExitShortcut(Key.W, chord, false),
+            "only a deliberate Ctrl+Shift+Q asks to exit the editor"
+        );
+
+        string name = $"Happy.Test.Exit.{Guid.NewGuid():N}";
+        var scope = EditorReservation.LocalEditor;
+        bool Never() => throw new Exception("Unexpected exit prompt");
+        Expect(
+            scope.CurrentUserOnly
+                && scope.CurrentSessionOnly
+                && !EditorReservation.ConfirmInstallExit(name, Never, Never),
+            "a stale signal cannot prompt after the same-session requester has left"
+        );
+        using var pending = new AutoResetEvent(true);
+        bool Request(Func<bool> idle, Func<bool> confirm) =>
+            EditorReservation.TryAcceptExit(idle, confirm, () => pending.WaitOne(0));
+        int checks = 0;
+        Expect(
+            !Request(() => false, Never)
+                && !Request(() => true, () => false)
+                && !Request(() => ++checks == 1, () => true)
+                && checks == 2,
+            "busy, declined or newly busy editors refuse installation"
+        );
+        Expect(
+            !Request(() => true, () => pending.WaitOne(0)),
+            "a timeout during confirmation withdraws the permission before the editor can close"
+        );
+        pending.Set();
+        Expect(
+            Request(() => true, () => true)
+                && !pending.WaitOne(0)
+                && !Request(() => true, () => true),
+            "a confirmed idle exit consumes only one live permission"
+        );
+    }
+
     static void TestAppUpdates()
     {
         TestUpdateLimits();
+        TestEditorReservation();
+        TestInstallExit();
+        UpdateTransferTests.Run();
         Version current = new(1, 2, 3);
         byte[] content = "test installer"u8.ToArray();
         string digest = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();

@@ -172,7 +172,7 @@ public partial class Shell
             w,
             box,
             () =>
-                Change(q =>
+                ChangeAsync(q =>
                 {
                     int position = old == null ? q.Rules.Count : q.Rules.IndexOf(old);
                     if (old != null)

@@ -1,5 +1,3 @@
-using System.Net.Sockets;
-
 namespace Happy.Core;
 
 // One authenticated loopback listener for the approved VLESS endpoints.
@@ -12,15 +10,8 @@ internal sealed record PingGateway(int Port, string Password)
 
     public override string ToString() => Tag;
 
-    internal static PingGateway Create()
-    {
-        using var reservation = new TcpListener(IPAddress.Loopback, 0);
-        reservation.Start();
-        return new(
-            ((IPEndPoint)reservation.LocalEndpoint).Port,
-            Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
-        );
-    }
+    internal static PingGateway Create() =>
+        new(Engine.LoopbackPort(), Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
 
     // A changed server must never measure the previously applied server.
     internal static string User(JsonObject profile) =>
@@ -65,26 +56,27 @@ internal sealed record PingGateway(int Port, string Password)
     internal static HashSet<string> ApprovedAlternatives(Policy policy) =>
         Alternatives(
                 policy.Profiles.Where(p => Profile.Kind(p.Value) == "VLESS").Select(p => p.Key),
-                policy.Feeds
+                key =>
+                    policy.Feeds.TryGetValue(key, out var feed)
+                        ? (feed.RoutingBaseline ?? feed).Nodes.Select(n => n.Data)
+                        : []
             )
             .Select(item => item.User)
             .ToHashSet();
 
     static IEnumerable<(JsonObject Profile, string User)> Alternatives(
         IEnumerable<string> keys,
-        Dictionary<string, Subscription> feeds
+        Func<string, IEnumerable<string>> alternatives
     )
     {
         var seen = new HashSet<string>();
         foreach (string key in keys)
         {
-            if (!feeds.TryGetValue(key, out var feed))
-                continue;
-            foreach (var node in (feed.RoutingBaseline ?? feed).Nodes)
+            foreach (var data in alternatives(key))
             {
                 if (seen.Count >= AlternativeLimit)
                     yield break;
-                var candidate = Profile.Parse(node.Data, key);
+                var candidate = Profile.Parse(data, key);
                 if (candidate["type"]!.ToString() != "vless")
                     continue;
                 string user = Alternative(candidate);
@@ -98,7 +90,7 @@ internal sealed record PingGateway(int Port, string Password)
         JsonArray inputs,
         JsonArray rules,
         IEnumerable<JsonObject> targets,
-        Dictionary<string, Subscription> feeds
+        Func<string, IEnumerable<string>> alternatives
     )
     {
         var users = new JsonArray();
@@ -123,7 +115,10 @@ internal sealed record PingGateway(int Port, string Password)
         foreach (var profile in targets)
             Allow(profile, User(profile));
         foreach (
-            var (candidate, user) in Alternatives(targets.Select(p => p["tag"]!.ToString()), feeds)
+            var (candidate, user) in Alternatives(
+                targets.Select(p => p["tag"]!.ToString()),
+                alternatives
+            )
         )
             Allow(candidate, user);
         if (users.Count == 0)

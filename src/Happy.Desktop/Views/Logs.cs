@@ -11,6 +11,8 @@ public partial class Shell
     RouteSnapshot? logRoutes;
     Task<LogRecording>? pendingRecording;
     bool incompleteRecording;
+    bool visibleGap;
+    ObservedRevisions observedRevisions = new();
     readonly LogHistory logEntries = new();
     Func<DateTimeOffset> logClock = () => DateTimeOffset.UtcNow;
     DateTimeOffset? logAway;
@@ -154,7 +156,7 @@ public partial class Shell
             return;
         if (logRoutes == null && (LogVisible || recording.Mode == LogMode.Always))
         {
-            logRoutes = new RouteSnapshot(policy);
+            logRoutes = plan.Routes;
             var now = logClock();
             var from = logEntries.Oldest(now) - LogHistory.Window;
             if (logEntries.ArchiveCutoff(now) is { } cutoff && from < cutoff)
@@ -171,7 +173,7 @@ public partial class Shell
         if (logRoutes == null)
             return;
         EndLogRead();
-        logRoutes = new RouteSnapshot(policy);
+        logRoutes = plan.Routes;
         logEntries.Review(logRoutes);
         displayedPeriod = null;
         UpdateLogSession();
@@ -196,6 +198,8 @@ public partial class Shell
         logRequested = false;
         logAway = logEntries.PausedAt = null;
         logEntries.Clear();
+        observedRevisions = new();
+        visibleGap = false;
         displayedPeriod = null;
         logSnapshot = [];
         logSelection.Update(logSnapshot);
@@ -221,6 +225,8 @@ public partial class Shell
         incompleteRecording = false;
         ReadLogBatch(now);
         logEntries.Clear(now);
+        observedRevisions = new();
+        visibleGap = false;
         LogPlot.Clear();
         PollLogs();
     }
@@ -258,6 +264,12 @@ public partial class Shell
             }
         }
         var batch = logMonitor?.Drain() ?? [];
+        foreach (var entry in batch)
+            if (observedRevisions.Observe(entry.Revision))
+            {
+                logEntries.Applied(entry.Seen);
+                logArchive.Applied(entry.Seen);
+            }
         if (
             displayedPeriod is { } range
             && batch.Any(e => e.Seen >= range.From && e.Seen <= range.To)
@@ -315,14 +327,16 @@ public partial class Shell
         }
     }
 
-    // Only a successful apply can start a new segment. Saving, cancelling,
-    // restoring the previous configuration and no-ops leave the view intact.
+    // The stream normally supplies the transition, even for a remote Apply.
+    // A locally confirmed commit can precede the first observed connection.
     void LogRulesApplied(string previous, string target, DateTimeOffset started)
     {
         if (logMonitor == null || previous == target || previous.Length == 0)
             return;
         var now = logClock();
         ReadLogBatch(now);
+        if (!observedRevisions.Commit(previous, target))
+            return;
         // The new router may report traffic before the UI receives its reply.
         var at = logEntries
             .At(now)
@@ -361,6 +375,7 @@ public partial class Shell
         )
         {
             logSnapshot = snapshot;
+            visibleGap = snapshot.Any(entry => entry.Missed != 0);
             RenderLogs();
         }
         else
@@ -415,16 +430,21 @@ public partial class Shell
     {
         if (
             busy
-            || !LogUpdateRouter.IsEnabled
-            || (
-                logMonitor?.State != TrafficState.UpdateRequired
-                && !Machine.NeedsScopedRouterUpdate(policy)
-            )
+            || updatingRouter
+            || (logMonitor?.State != TrafficState.UpdateRequired && !Machine.RouterUpdateAvailable)
         )
             return;
-        var service = Machine.State();
+        var service = Machine.RefreshStatus();
         if (service.Mode != "ON" || service.State is not ("READY" or "DIRECT"))
             return;
+        if (!ConfirmRouterUpdate() || busy || exiting)
+            return;
+        var now = Machine.RefreshStatus();
+        if ((now with { Sequence = service.Sequence }) != service)
+        {
+            Refresh();
+            return;
+        }
         updatingRouter = true;
         EndLogRead();
         try
@@ -435,18 +455,27 @@ public partial class Shell
         finally
         {
             updatingRouter = false;
+            Refresh();
             UpdateLogSession();
         }
     }
+
+    bool ConfirmRouterUpdate() =>
+        Ask(
+            Tr(
+                "Happy will restart the router for all Windows accounts. Connections may briefly drop. Lockdown stays on. Saved changes will stay pending."
+            ),
+            Tr("Update router")
+        );
 
     void ShowLogState()
     {
         var state = logMonitor?.State;
         if (updatingRouter)
             state = TrafficState.Connecting;
-        bool accountUpdate = !updatingRouter && Machine.NeedsScopedRouterUpdate(policy);
+        bool accountUpdate = !updatingRouter && routerAvailable;
         LogUpgradeTitle.Text = accountUpdate
-            ? Tr("Update the router to apply account rules")
+            ? Tr("Update the router for app and account rules")
             : Tr("Update the router to view logs");
         LogUpgrade.Visibility =
             state == TrafficState.UpdateRequired || accountUpdate
@@ -491,6 +520,8 @@ public partial class Shell
             );
         if (incompleteRecording && LogNotice.Text.Length == 0)
             LogNotice.Text = Tr("Some saved recordings couldn’t be loaded.");
+        if (visibleGap && LogNotice.Text.Length == 0)
+            LogNotice.Text = Tr("Some connections in this period were not recorded.");
         LogClear.IsEnabled =
             logEntries.Count != 0
             || logEntries.Landmarks.Count != 0
@@ -764,7 +795,12 @@ public partial class Shell
         RenderLogs(row);
     }
 
-    TextBlock LogText(string text, string color = "Ink", bool wrap = false)
+    TextBlock LogText(
+        string text,
+        string color = "Ink",
+        bool wrap = false,
+        bool showFullText = true
+    )
     {
         var label = new TextBlock
         {
@@ -776,7 +812,7 @@ public partial class Shell
             Margin = new Thickness(0, 1, 10, 1),
         };
         CountryFlags.SetText(label, text);
-        if (!wrap)
+        if (!wrap && showFullText)
             TooltipWhenTrimmed(label);
         return label;
     }
@@ -1272,7 +1308,7 @@ public partial class Shell
             ShowPage(RulesTab);
             if (source != null)
             {
-                var contributions = policy.ListContributions();
+                var contributions = plan.Contributions;
                 var owner = policy.Lists.First(l =>
                     l.Name == source && contributions[l.Id].Contains(rule!)
                 );

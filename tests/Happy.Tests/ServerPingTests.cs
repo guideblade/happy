@@ -7,11 +7,34 @@ namespace Happy.Tests;
 
 internal static partial class Tests
 {
+    // Port numbers for JSON-only checks. Live loopback probes still request OS-assigned ports.
+    static readonly PingGateway SampleGateway = new(49152, new string('0', 64));
+
+    static JsonObject SampleInbound() => Engine.Local(49153).inbound;
+
     static void TestServerPing()
     {
+        CheckBusyLoopback();
         CheckNetworkTools();
         CheckRouteHealth();
         ServerPingLoopback().GetAwaiter().GetResult();
+    }
+
+    static void CheckBusyLoopback()
+    {
+        int requests = 0;
+        int Unavailable()
+        {
+            requests++;
+            throw new SocketException((int)SocketError.NoBufferSpaceAvailable);
+        }
+        using var probe = new VpnLatency(null, Unavailable);
+        Expect(requests == 0, "empty ping batches reserve no listener");
+        string key = Guid.NewGuid().ToString("N");
+        string data = $"vless://{Guid.NewGuid()}@one.example.com:443?security=tls#Sample";
+        for (int i = 0; i < 2; ++i)
+            Fails<SocketException>(() => probe.Add(key, data, true), "surface a failed local bind");
+        Expect(requests == 1, "do not retry exhausted local ports for every endpoint");
     }
 
     static void CheckRouteHealth()
@@ -302,7 +325,7 @@ internal static partial class Tests
         Expect(
             !paused.Router.Contains(gateway.Password)
                 && !Engine
-                    .Plan(policy, local: Engine.Local().inbound, ping: gateway)
+                    .Plan(policy, local: SampleInbound(), ping: gateway)
                     .Router.Contains(gateway.Password),
             "no ping listener in paused or isolated configurations"
         );

@@ -70,6 +70,42 @@ static partial class Machine
         }
     }
 
+    static bool UpgradeControl(string helper, string command)
+    {
+        Engine.Verify(helper, Native.Hash);
+        using var proc = Process.Start(
+            new ProcessStartInfo(helper, command)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Root,
+            }
+        )!;
+        proc.WaitForExit();
+        return proc.ExitCode == 0;
+    }
+
+    static bool RestartUpgrade(string helper, string revision, bool paused, bool updated)
+    {
+        var previous = Heartbeat();
+        if (!UpgradeControl(helper, "upgrade-start"))
+            return false;
+        // The stopped service leaves SEALED in place until the replacement
+        // publishes its first update. Never accept it as a healthy heartbeat.
+        if (previous.Mode == "SEALED")
+            for (int i = 0; i < 30 && Heartbeat().Mode == "SEALED"; i++)
+                Thread.Sleep(100);
+        return ConfirmReload(("ON", paused ? "DIRECT" : "READY", revision), previous)
+            && UpgradeControl(helper, "upgrade-check")
+            && (
+                !updated
+                || (
+                    Heartbeat().Launch is { Length: 32 } launch
+                    && TrafficMonitor.VerifySession(revision, paused, launch)
+                )
+            );
+    }
+
     // Runs only from the elevated editor under the existing configuration mutex.
     // The staged helper handles SCM while neither installed image can be relied on.
     static int UpgradeRouter(string requester)
@@ -88,32 +124,6 @@ static partial class Machine
                 && CanUpgradeRouter(now.Mode, now.State, now.Rev, File.Exists(pause))
                 && now.State == before.State;
         }
-        bool Control(string command)
-        {
-            Engine.Verify(helper, Native.Hash);
-            using var proc = Process.Start(
-                new ProcessStartInfo(helper, command)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WorkingDirectory = Root,
-                }
-            )!;
-            proc.WaitForExit();
-            return proc.ExitCode == 0;
-        }
-        bool Restart(bool updated)
-        {
-            if (!Control("upgrade-start") || !ConfirmReload(("ON", before.State, before.Rev), () =>
-                {
-                    Thread.Sleep(350);
-                    var s = State();
-                    return (s.Mode, s.State, s.Rev);
-                }) || !Control("upgrade-check"))
-                return false;
-            return !updated || TrafficMonitor.VerifySession(before.Rev, paused);
-        }
-
         try
         {
             if (!Stable() || !Pending() || !StoredRevisionMatches(before.Rev))
@@ -123,6 +133,14 @@ static partial class Machine
             Engine.Verify(helper, Native.Hash);
             using var files = new RouterFiles();
             files.Stage(Guard, File.ReadAllBytes(helper));
+            bool hasSwitch = File.Exists(SwitchPath);
+            bool hasWorker = RulesEnabled;
+            if (hasSwitch)
+                files.StageComponent(
+                    Path.Combine(Engine.Here, "Switch.exe"),
+                    SwitchPath,
+                    Native.SwitchHash
+                );
             void StageComponent(string name, string hash) =>
                 files.StageComponent(
                     Path.Combine(Engine.Here, name),
@@ -130,15 +148,19 @@ static partial class Machine
                     hash
                 );
             StageComponent(Engine.CoreName, Engine.Hash);
-            if (RulesEnabled)
-                foreach (var pair in RuleHashes.Files)
+            if (hasWorker)
+                foreach (var pair in RuleHashes.Files.OrderBy(p => p.Key, StringComparer.Ordinal))
                     StageComponent(pair.Key, pair.Value);
             files.Stage(sid, Encoding.ASCII.GetBytes(requester));
             files.Stage(Config, config);
             files.Stage(ReadyFile, Encoding.ASCII.GetBytes(Engine.Hash));
-            if (!Control("upgrade-check") || !Stable() || !Pending())
+            if (!UpgradeControl(helper, "upgrade-check") || !Stable() || !Pending())
                 return Unchanged;
-            return files.Activate(() => Control("upgrade-stop"), Restart);
+            files.Begin(Root, before.Rev, paused, hasSwitch, hasWorker);
+            return files.Activate(
+                () => UpgradeControl(helper, "upgrade-stop"),
+                updated => RestartUpgrade(helper, before.Rev, paused, updated)
+            );
         }
         finally
         {
@@ -153,7 +175,7 @@ static partial class Machine
     // Pre-stage and back up each file on its own volume, before the interruption.
     // Replace Guard first, and restore it last. An older Guard must never inherit
     // the new, verbose router stream. No power switch or unlock path is involved.
-    internal sealed class RouterFiles : IDisposable
+    internal sealed partial class RouterFiles : IDisposable
     {
         readonly List<(string Path, string Next, string? Backup)> files = [];
         bool retain;
@@ -167,7 +189,7 @@ static partial class Machine
 
         string Prepare(string path)
         {
-            var temp = path + "." + Guid.NewGuid().ToString("N");
+            var temp = path + "." + transaction;
             string? backup = File.Exists(path) ? temp + ".previous" : null;
             if (backup != null && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException();
@@ -191,6 +213,17 @@ static partial class Machine
         }
 
         internal int Activate(Func<bool> stop, Func<bool, bool> start)
+        {
+            int result = ActivateCore(stop, start);
+            if (journal != null && result is 0 or Restored)
+            {
+                File.Delete(journal);
+                journal = null;
+            }
+            return result;
+        }
+
+        int ActivateCore(Func<bool> stop, Func<bool, bool> start)
         {
             int installed = 0;
             bool attemptedStart = false;
@@ -236,6 +269,8 @@ static partial class Machine
 
         public void Dispose()
         {
+            if (journal != null)
+                return; // An interrupted or unconfirmed transaction still needs its backups.
             foreach (var file in files)
             {
                 try

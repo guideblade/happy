@@ -16,6 +16,7 @@ internal static class UserBackups
         "domain-checks.bin",
         "language.txt",
         "accent.txt",
+        "snow.txt",
         "log-retention.txt",
         "log-recording.txt",
         "usage.json",

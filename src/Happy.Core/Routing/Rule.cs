@@ -116,7 +116,7 @@ public record Rule(
             default:
                 throw new Exception("Unknown rule type.");
         }
-        return this with { Match = v };
+        return Match == v ? this : this with { Match = v };
     }
 
     // Rank is serialized by existing policies. Keep it stable. Destination

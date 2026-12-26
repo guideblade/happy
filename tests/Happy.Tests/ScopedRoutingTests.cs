@@ -28,6 +28,7 @@ internal static class ScopedRoutingTests
         await App("matching SID and path", executable, sid, true);
         await App("same path, other SID", executable, otherSid, false);
         await App("same SID and filename, different path", otherPath, sid, false);
+        await ExecutableCases(executable, sid);
         // No process or destination condition should be needed to resolve
         // the connection's Windows account, including without observation.
         await Check("account VPN without explicit rules", (policy, vpn) =>
@@ -88,8 +89,66 @@ internal static class ScopedRoutingTests
             "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:443?security=tls&sni=example.com"
         );
         string expected = configure(policy, vpn);
+        Tests.Passed(scenario, duration, await Probe(policy, scenario, expected));
+    }
+
+    static async Task ExecutableCases(string executable, string sid)
+    {
+        var duration = Stopwatch.StartNew();
+        var name = Path.GetFileName(executable);
+        var changed = name.ToUpperInvariant();
+        if (changed == name)
+            changed = name.ToLowerInvariant();
+        var changedPath = Path.Combine(Path.GetDirectoryName(executable)!, changed);
+        int count = 0;
+        // The exact-case controls also catch environments without owner lookup.
+        foreach (var match in new[] { name, changed, executable, changedPath })
+        {
+            var policy = new Policy
+            {
+                DefaultRoute = "Direct",
+                Rules = [new("App", match, "Block")],
+            };
+            count += await Probe(policy, "app Block before Direct", "Block");
+        }
+
+        // Invert the fallback. An unknown owner must not acquire the exception.
+        var scoped = new Policy { Rules = [new("App", changedPath, "Direct", sid)] };
+        if (scoped.Lookup(executable, "scope.test") != "Block")
+            throw new InvalidOperationException("Missing owner inherited an app exception.");
+        var revision = Engine.Revision(scoped);
+        string config = string.Join(
+            '\n',
+            revision,
+            Engine.Build(scoped),
+            Engine.Build(scoped, true),
+            ""
+        );
+        if (RuleClient.Prepare(scoped, "dry", revision).Rewrite(config) != config)
+            throw new InvalidOperationException("Delegated app rules differ from the full plans.");
+        count += await Probe(scoped, "account app before Block", "Direct");
+        count += await Probe(scoped, "paused account app before Block", "Direct", paused: true);
+        Tests.Passed("Windows app name and path casing", duration, count);
+    }
+
+    static async Task<int> Probe(
+        Policy policy,
+        string scenario,
+        string expected,
+        bool paused = false
+    )
+    {
+        using var account = WindowsIdentity.GetCurrent();
+        var sid = account.User!.Value;
+        var executable = Environment.ProcessPath!;
+        if (
+            policy.Lookup(executable, "scope.test", sid) != expected
+            || new RouteSnapshot(policy).Compare(executable, "scope.test", 443, paused, sid)?.Via
+                != expected
+        )
+            throw new InvalidOperationException($"Unexpected preview for {scenario}.");
         var local = Engine.Local();
-        var config = JsonNode.Parse(Engine.Build(policy, local: local.inbound))!.AsObject();
+        var config = JsonNode.Parse(Engine.Build(policy, paused, local.inbound))!.AsObject();
         config.Remove("dns");
         config["route"]!.AsObject().Remove("default_domain_resolver");
         var probe = new LoopbackProbe(local.proxy.Port, local.auth, scenario, policy);
@@ -98,6 +157,6 @@ internal static class ScopedRoutingTests
             await probe.Start(config);
             await probe.Check("scope.test", "scope.test", expected);
         }
-        Tests.Passed(scenario, duration, probe.Count);
+        return probe.Count;
     }
 }

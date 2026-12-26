@@ -283,18 +283,31 @@ struct Tunnel
         return false;
     }
 };
-void writeState(string s)
+bool publishState(const string &s)
 {
     string text = s + "\n";
     wstring name = root + L"\\status.txt";
     Handle file(CreateFileW((name + L".tmp").c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                             FILE_ATTRIBUTE_NORMAL, nullptr));
     if (file.h == INVALID_HANDLE_VALUE)
-        return;
-    DWORD n;
-    WriteFile(file.h, text.data(), (DWORD)text.size(), &n, nullptr);
+        return false;
+    DWORD n = 0;
+    if (!WriteFile(file.h, text.data(), (DWORD)text.size(), &n, nullptr) || n != text.size())
+        return false;
     file.reset();
-    MoveFileExW((name + L".tmp").c_str(), name.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    return MoveFileExW((name + L".tmp").c_str(), name.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+}
+
+void writeState(const string &s)
+{
+    for (int attempt = 0; attempt < 4; ++attempt)
+    {
+        if (publishState(s))
+            return;
+        Sleep(50);
+    }
+    OutputDebugStringW(L"Happy could not publish router status.\n");
 }
 
 struct Secret
@@ -356,7 +369,8 @@ struct Counters
             if (used && line[used - 1] == '\r')
                 --used;
             string_view message(line, used);
-            if (message.starts_with("INFO[") || message.starts_with("DEBUG[") || message.starts_with("WARN["))
+            if (message.starts_with("HAPPY2\t") || message.starts_with("INFO[") ||
+                message.starts_with("DEBUG[") || message.starts_with("WARN["))
             {
                 if (viewer && !truncated)
                     viewer->observe(message);
@@ -390,7 +404,7 @@ struct Counters
 struct Child
 {
     Handle job, process, helper, errors;
-    string revision;
+    string revision, generation;
     Counters counts;
     jthread reader;
     bool exited() const
@@ -447,6 +461,17 @@ struct Child
             throw DWORD(ERROR_INVALID_DATA);
         auto third = s.find('\n', second + 1);
         revision = s.substr(0, line);
+        GUID id{};
+        if (FAILED(CoCreateGuid(&id)))
+            throw DWORD(ERROR_GEN_FAILURE);
+        constexpr char hex[] = "0123456789ABCDEF";
+        generation.clear();
+        auto raw = reinterpret_cast<const unsigned char *>(&id);
+        for (size_t i = 0; i < sizeof(id); ++i)
+        {
+            generation += hex[raw[i] >> 4];
+            generation += hex[raw[i] & 15];
+        }
         auto json = paused ? s.substr(second + 1, third - second - 1) : s.substr(line + 1, second - line - 1);
         auto compat = third == string_view::npos || paused ? string_view{} : s.substr(third + 1);
         job.reset(CreateJobObjectW(nullptr, nullptr));
@@ -465,7 +490,7 @@ struct Child
         // decision messages must not make the tunnel wait for a UI reader.
         reader = jthread([this, paused](stop_token stop) {
             TrafficPipe viewer;
-            viewer.open(revision, paused);
+            viewer.open(revision, paused, generation);
             while (!stop.stop_requested())
             {
                 viewer.poll();
@@ -594,8 +619,24 @@ bool exists(wstring f)
     return GetFileAttributesW(f.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+struct TrialWindow
+{
+    ULONGLONG deadline;
+    unsigned failures = 0;
+    explicit TrialWindow(ULONGLONG start) : deadline(start + 1000 * TRIAL) {}
+    bool expired(ULONGLONG now) const
+    {
+        return now >= deadline || failures >= 2;
+    }
+    void failed()
+    {
+        ++failures;
+    }
+};
+
 void work(bool trial)
 {
+    win(SetEnvironmentVariableW(L"HAPPY_DECISIONS", L"2"));
     Engine stored;
     bool active = armed(stored.h);
     if (active == trial)
@@ -614,16 +655,16 @@ void work(bool trial)
     }
     Tunnel tun{dyn.h};
     Child child;
-    auto end = GetTickCount64() + 1000 * TRIAL;
+    TrialWindow window(GetTickCount64());
+    auto end = window.deadline;
     auto paused = [&]() { return exists(root + L"\\Private\\pause"); };
     bool pause = paused();
     report(SERVICE_RUNNING);
-    int retries = 0;
-    ULONGLONG next = 0, last = 0;
+    ULONGLONG next = 0, last = 0, sequence = 0;
     while (!done)
     {
         auto now = GetTickCount64();
-        if (!active && now >= end)
+        if (!active && window.expired(now))
             break;
         if (reload.exchange(false))
         {
@@ -634,26 +675,33 @@ void work(bool trial)
         }
         if (child.exited())
         {
+            window.failed();
             tun.set(0);
             child.stop();
             next = now + 1500;
         }
         if (!child.process.h && now >= next)
         {
-            if (!active && ++retries > 2)
+            if (!active && window.expired(GetTickCount64()))
                 break;
             try
             {
                 child.start(pause);
+                sequence = 0;
+                last = 0;
             }
             catch (DWORD err)
             {
+                window.failed();
                 child.stop();
                 next = now + 3000;
                 writeState("ERROR " + to_string(err));
             }
         }
         bool up = child.process.h && tun.refresh();
+        now = GetTickCount64();
+        if (!active && window.expired(now))
+            break;
         if (keep.exchange(false) && !active && up && !pause && now < end)
         {
             Service live;
@@ -675,11 +723,11 @@ void work(bool trial)
                 throw;
             }
         }
-        if (now - last > 900)
+        if (child.process.h && now - last > 900)
         {
             writeState(string(active ? "ON" : "TRIAL") + " " + (up ? (pause ? "DIRECT" : "READY") : "WAIT") +
                        " " + (active ? "0" : to_string((end - now + 999) / 1000)) + " " + child.revision +
-                       child.counts.summary());
+                       child.counts.summary() + " " + child.generation + " " + to_string(++sequence));
             last = now;
         }
         Sleep(200);
@@ -698,6 +746,13 @@ void WINAPI mainSvc(DWORD n, LPWSTR *args)
     report(SERVICE_START_PENDING);
     try
     {
+        if (n < 2 || wstring_view(args[1]) != L"upgrade")
+        {
+            auto journal = root + L"\\Private\\router-upgrade.json";
+            if (GetFileAttributesW(journal.c_str()) != INVALID_FILE_ATTRIBUTES ||
+                GetLastError() != ERROR_FILE_NOT_FOUND)
+                throw DWORD(7210); // Interrupted update, elevated recovery required.
+        }
         work(n > 1 && wstring(args[1]) == L"trial");
     }
     catch (DWORD err)

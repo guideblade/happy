@@ -10,6 +10,12 @@ namespace Happy.Desktop;
 public partial class Shell : Window
 {
     Policy policy;
+    readonly PolicyEditor writer = new(
+        PolicyStore.Save,
+        PolicyStore.SaveCatalogs,
+        PolicyStore.ReviewToken
+    );
+    CompiledPolicy plan = null!;
     bool busy;
     bool controls;
     bool refreshOnReturn;
@@ -57,6 +63,8 @@ public partial class Shell : Window
     void ShowNotice(bool err)
     {
         failedRefresh = null;
+        Notice.ToolTip = null;
+        System.Windows.Automation.AutomationProperties.SetHelpText(Notice, "");
         Notice.Foreground = err ? Paint("DangerText") : Color("#C9CADD");
         MessageBoxBar.Background = err ? Paint("DangerFill") : Color("#242427");
         MessageBoxBar.Visibility = Visibility.Visible;
@@ -70,6 +78,12 @@ public partial class Shell : Window
         controls = Machine.ControlsEnabled();
         AccentTheme.Current.SetAccent(AccentPreference.Local.Load());
         InitializeComponent();
+        bool snowfall = SnowPreference.Load();
+        SnowfallToggle.IsChecked = snowfall;
+        Snow.SetEnabled(snowfall);
+        RefreshSnowfall();
+        SnowfallToggle.Checked += ChangeSnowfall;
+        SnowfallToggle.Unchecked += ChangeSnowfall;
         LogPlot.Selected += SelectLogTime;
         LogPlot.ViewChanged += UpdateLogCaption;
         InitializeLogSettings();
@@ -115,6 +129,8 @@ public partial class Shell : Window
         Deactivated += (_, _) => refreshOnReturn = true;
         Activated += (_, _) =>
             Dispatcher.InvokeAsync(RefreshSharedPolicy, DispatcherPriority.Background);
+        // Recheck the local date at midnight and after clock changes or sleep.
+        clock.Tick += (_, _) => RefreshSnowfall();
         clock.Tick += RefreshStatus;
         clock.Start();
         // Warm the initial, collapsed headers after the first frame. Later
@@ -127,6 +143,33 @@ public partial class Shell : Window
             },
             DispatcherPriority.ApplicationIdle
         );
+    }
+
+    internal void RefreshSnowfall()
+    {
+        bool inSeason = Snowfall.InSeason(Snow.LocalNow());
+        if ((SnowfallCard.Visibility == Visibility.Visible) == inSeason)
+            return;
+        SnowfallCard.Visibility = inSeason ? Visibility.Visible : Visibility.Collapsed;
+        Snow.Refresh();
+    }
+
+    void ChangeSnowfall(object sender, RoutedEventArgs e)
+    {
+        bool enabled = SnowfallToggle.IsChecked == true;
+        if (enabled == Snow.Preference)
+            return;
+        try
+        {
+            SnowPreference.Save(enabled);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SnowfallToggle.IsChecked = !enabled;
+            Say(Tr("Couldn’t save the snowfall setting."), true);
+            return;
+        }
+        Snow.SetEnabled(enabled);
     }
 
     void ChangeLanguage(object sender, SelectionChangedEventArgs e)
@@ -164,12 +207,21 @@ public partial class Shell : Window
             return;
         readingPolicy = true;
         var snapshot = policy;
-        Policy? latest;
+        PolicyEditor.Result? latest;
         try
         {
             latest = await Task.Run(() =>
-                PolicyStore.HasChanged(snapshot) ? PolicyStore.Load() : null
-            );
+            {
+                if (!PolicyStore.HasChanged(snapshot) && !PolicyStore.HasCatalogChanges(snapshot))
+                    return null;
+                var loaded = PolicyStore.Load();
+                return new PolicyEditor.Result(
+                    loaded,
+                    PolicyStore.ReviewToken(snapshot) == PolicyStore.ReviewToken(loaded)
+                        ? null
+                        : loaded.Compile()
+                );
+            });
             policyReadFailed = false;
         }
         catch (Exception)
@@ -188,9 +240,7 @@ public partial class Shell : Window
         // A dialog may have opened or a local save completed during the read.
         if (latest == null || snapshot != policy || !CanRefresh())
             return;
-        policy = latest;
-        InvalidateIp();
-        Render();
+        PublishPolicy(latest);
     }
 
     async void RefreshStatus(object? sender, EventArgs e)
@@ -285,10 +335,11 @@ public partial class Shell : Window
     FontFamily RouteFont(string key) =>
         policy.Names.ContainsKey(key) ? AppFonts.UserText : AppFonts.Body;
 
-    void Render()
+    void Render(CompiledPolicy? prepared = null)
     {
-        legacyId = policy.Id;
-        id = Engine.Revision(policy);
+        plan = prepared ?? policy.Compile();
+        legacyId = plan.Id;
+        id = plan.Revision;
         RefreshLogRules();
         RenderPolicyViews();
     }
@@ -306,6 +357,19 @@ public partial class Shell : Window
             DefaultButton,
             Tr("Default route · ") + defaultName
         );
+        RenderProfiles();
+        if (RulesPage.Visibility != Visibility.Visible)
+        {
+            var snapshot = policy;
+            var current = plan;
+            preparingRules = Task.Run(() => new RuleIndex(snapshot, current));
+        }
+        RenderRules();
+        Refresh();
+    }
+
+    void RenderProfiles()
+    {
         expiryLabels.Clear();
         clearPings.Clear();
         healthRows.Clear();
@@ -326,13 +390,6 @@ public partial class Shell : Window
             );
         foreach (var kv in policy.Profiles.OrderByDescending(x => x.Key == policy.DefaultRoute))
             ProfileRow(kv.Key, kv.Value);
-        if (RulesPage.Visibility != Visibility.Visible)
-        {
-            var snapshot = policy;
-            preparingRules = Task.Run(() => new RuleIndex(snapshot));
-        }
-        RenderRules();
-        Refresh();
     }
 
     void Filter(object sender, TextChangedEventArgs e)
@@ -344,16 +401,15 @@ public partial class Shell : Window
         }
     }
 
-    void Change(Action<Policy> update, bool background = false)
+    void PublishPolicy(PolicyEditor.Result result)
     {
-        if (busy)
-            throw new Exception(Tr("Wait for the current operation to finish."));
-        var copy = JsonSerializer.Deserialize<Policy>(policy.Serialize())!;
-        update(copy);
-        // Save validates before writing. Compare the revisions already computed
-        // for the banner instead of walking every subscribed rule again.
-        string previousId = legacyId;
-        PolicyStore.Save(copy, policy);
+        var copy = result.Document;
+        if (result.Plan == null)
+        {
+            policy = copy;
+            RenderProfiles();
+            return;
+        }
         if (
             copy.DefaultRoute != policy.DefaultRoute
             || copy.UserDefaults.Count != policy.UserDefaults.Count
@@ -364,7 +420,61 @@ public partial class Shell : Window
         )
             InvalidateIp();
         policy = copy;
-        Render();
+        Render(result.Plan);
+    }
+
+    async Task PublishCatalogsAsync(
+        Policy snapshot,
+        IReadOnlyDictionary<string, Subscription> updates
+    )
+    {
+        if (busy || snapshot != policy || exiting)
+            throw new IOException(PolicyStore.ChangedMessage);
+        busy = true;
+        try
+        {
+            var result = await writer.Catalogs(snapshot, updates);
+            if (!exiting && snapshot == policy)
+                PublishPolicy(result);
+        }
+        finally
+        {
+            busy = false;
+            Refresh();
+        }
+    }
+
+    async void Change(Action<Policy> update)
+    {
+        try
+        {
+            await ChangeAsync(update);
+        }
+        catch (Exception ex)
+        {
+            Say(Problem(ex.Message), true);
+        }
+    }
+
+    async Task ChangeAsync(Action<Policy> update, bool background = false)
+    {
+        if (busy)
+            throw new Exception(Tr("Wait for the current operation to finish."));
+        var snapshot = policy;
+        string previousId = legacyId;
+        busy = true;
+        try
+        {
+            var result = await writer.Edit(snapshot, update);
+            if (exiting || snapshot != policy)
+                return;
+            PublishPolicy(result);
+        }
+        finally
+        {
+            busy = false;
+            Refresh();
+        }
         if (background)
             return;
         if (legacyId == previousId)

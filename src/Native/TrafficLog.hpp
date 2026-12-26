@@ -2,11 +2,14 @@
 #include <sddl.h>
 #include <unordered_map>
 #include <charconv>
+#include <array>
 
-// The router tags diagnostic lines with a connection ID. Keep only fields for
-// new tunnel flows, never raw error text, DNS queries or local profile probes.
+// New routers send one typed record per final tunnel decision. Only legacy
+// streams need connection IDs to correlate separate diagnostic lines.
 struct TrafficLog
 {
+    bool structured = false;
+    ULONGLONG lastSequence = 0, lastMissed = 0;
     struct Flow
     {
         ULONGLONG tick;
@@ -42,8 +45,59 @@ struct TrafficLog
         erase_if(flows, [now](const auto &entry) { return now - entry.second.tick > 15000; });
     }
 
+    static bool namedRoute(string_view route)
+    {
+        return route == "Direct" ||
+               (route.size() == 32 && route.find_first_not_of("0123456789abcdef") == string_view::npos);
+    }
+
+    string decision(string_view line, ULONGLONG now)
+    {
+        if (line.size() >= 4096 || !line.starts_with("HAPPY2\t"))
+            return {};
+        line.remove_prefix(7);
+        auto data = line;
+        array<string_view, 12> fields;
+        for (auto &field : fields)
+        {
+            auto end = line.find('\t');
+            if ((end == string_view::npos) != (&field == &fields.back()))
+                return {};
+            field = line.substr(0, end);
+            if (any_of(field.begin(), field.end(), [](unsigned char c) { return c < 32 || c == 127; }))
+                return {};
+            if (end != string_view::npos)
+                line.remove_prefix(end + 1);
+        }
+        auto number = [](string_view word, auto &value) {
+            auto end = word.data() + word.size();
+            auto result = from_chars(word.data(), end, value);
+            return result.ec == errc{} && result.ptr == end;
+        };
+        auto endpoint = [](string_view value) {
+            return value.size() <= 80 && value.find(':') != string_view::npos &&
+                   value.find_first_not_of("0123456789ABCDEFabcdef:.[]%") == string_view::npos;
+        };
+        ULONGLONG tick, sequence, missed;
+        unsigned index;
+        if (!number(fields[0], tick) || tick > now || now - tick > 30000 ||
+            (fields[1] != "tcp" && fields[1] != "udp") || !endpoint(fields[2]) || !endpoint(fields[3]) ||
+            fields[4].size() > 254 || fields[4].find_first_of("/\\:@?#") != string_view::npos ||
+            fields[5].find("://") != string_view::npos || (!namedRoute(fields[6]) && fields[6] != "Block") ||
+            (fields[7] != "0" && fields[7] != "1") ||
+            (!fields[8].empty() && (fields[5].empty() || !account(fields[8]))) || !number(fields[9], index) ||
+            !number(fields[10], sequence) || sequence <= lastSequence || !number(fields[11], missed) ||
+            missed < lastMissed)
+            return {};
+        lastSequence = sequence;
+        lastMissed = missed;
+        return string(data) + '\n';
+    }
+
     string observe(string_view line, ULONGLONG now)
     {
+        if (structured)
+            return decision(line, now);
         if (!line.starts_with("INFO[") && !line.starts_with("DEBUG["))
             return {};
         auto start = line.find("] [");
@@ -112,8 +166,8 @@ struct TrafficLog
             // any app or destination is an ordinary explicit rule.
             auto condition = line.substr(bracket + 1, separator - bracket - 1);
             constexpr string_view user = " user=";
-            bool fallback = condition.empty() ||
-                            (condition.starts_with(user) && account(condition.substr(user.size())));
+            bool fallback =
+                condition.empty() || (condition.starts_with(user) && account(condition.substr(user.size())));
             line.remove_prefix(separator + 4);
             if (line.starts_with("resolve"))
                 return {}; // WireGuard resolution precedes its routing action.
@@ -123,8 +177,7 @@ struct TrafficLog
             else if (take("route(") && line.ends_with(')'))
             {
                 line.remove_suffix(1);
-                if (line == "Direct" ||
-                    (line.size() == 32 && line.find_first_not_of("0123456789abcdef") == string_view::npos))
+                if (namedRoute(line))
                     route = line;
             }
             string result;
@@ -154,7 +207,7 @@ struct TrafficPipe
     bool connected = false;
     ULONGLONG last = 0;
 
-    void open(const string &revision, bool paused)
+    void open(const string &revision, bool paused, const string &generation = {})
     {
         Handle file(CreateFileW((root + L"\\Private\\logs.sid").c_str(), GENERIC_READ, FILE_SHARE_READ,
                                 nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -175,7 +228,11 @@ struct TrafficPipe
             L"\\\\.\\pipe\\RouteLock.Traffic.1", PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 262144, 0, 0, &sa));
         LocalFree(sd);
-        header = revision + (paused ? "\t1\n" : "\t0\n");
+        log.structured = !generation.empty();
+        header = revision + (paused ? "\t1" : "\t0");
+        if (log.structured)
+            header += "\t" + generation;
+        header += '\n';
     }
 
     void send(string_view data)

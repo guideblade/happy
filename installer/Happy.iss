@@ -15,6 +15,7 @@ MinVersion=10.0.17763
 PrivilegesRequired=lowest
 #else
 PrivilegesRequired=admin
+SetupMutex=Global\Happy.Setup.x64
 #endif
 DefaultGroupName=Happy
 DisableProgramGroupPage=yes
@@ -47,8 +48,8 @@ en.Ready=Setup installs Happy for all users of this computer and adds Happy Emer
 ru.Ready=Программа установит Happy для всех пользователей этого компьютера и добавит в меню «Пуск» ярлык аварийной разблокировки.
 en.FirstRun=On first launch, add a subscription or a single server. You choose when to connect.
 ru.FirstRun=При первом запуске добавьте подписку или отдельный сервер. Подключение включается вручную.
-en.ExitEditor=Exit Happy from the tray before continuing. Your VPN can stay connected.
-ru.ExitEditor=Выйдите из Happy через значок в трее. Отключать VPN не нужно.
+en.ExitEditor=Exit Happy from the tray in every Windows session before continuing. Your VPN can stay connected.
+ru.ExitEditor=Выйдите из Happy через значок в трее во всех сеансах Windows. Отключать VPN не нужно.
 en.CloseHappy=Turn off the connection in Happy, then exit Happy from the tray before continuing.
 ru.CloseHappy=Отключите соединение в Happy и выйдите из программы через значок в области уведомлений.
 en.RuntimeFailed=Microsoft .NET 10 Desktop Runtime could not be installed. Install it for Windows x64 and run Happy Setup again.
@@ -94,6 +95,9 @@ Filename: "{app}\Happy.exe"; Parameters: "--updated-in-tray"; WorkingDir: "{app}
 #endif
 
 [Code]
+var
+  EditorGate: THandle;
+
 #ifndef FixtureDir
 #define EditorDigest GetSHA256OfFile(AddBackslash(Payload) + "Happy.dll")
 var
@@ -120,24 +124,90 @@ function WaitForSingleObject(Handle: THandle; Timeout: Cardinal): Cardinal;
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+function GateFile(Name: String; Access, Sharing: Cardinal; Security: THandle;
+  Disposition, Flags: Cardinal; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function OpenEvent(Access: Cardinal; Inherit: Boolean; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall setuponly';
+function SignalEvent(Handle: THandle): Boolean;
+  external 'SetEvent@kernel32.dll stdcall setuponly';
+
+function EditorFolder: String;
+begin
+#ifdef FixtureDir
+  Result := ExpandConstant('{#FixtureDir}');
+#else
+  Result := ExpandConstant('{commonpf64}\Happy Routing');
+#endif
+end;
+
+procedure ReleaseEditorGate;
+begin
+  if EditorGate <> 0 then
+    CloseHandle(EditorGate);
+  EditorGate := 0;
+end;
+
+function AcknowledgeEditor(Confirm: Boolean; var Approved: THandle): Boolean;
+var
+  Ticket: String;
+  Ready: THandle;
+  I: Integer;
+begin
+  Ticket := ExpandConstant('{param:HAPPYHANDOFF|}');
+  Result := (Ticket = '') and not Confirm;
+  if Length(Ticket) <> 32 then
+    Exit;
+  for I := 1 to Length(Ticket) do
+    if Pos(Ticket[I], '0123456789abcdef') = 0 then
+      Exit;
+  Ready := OpenEvent(2, False, 'Local\Happy.Update.' + Ticket);
+  if Ready = 0 then
+    Exit;
+  try
+    if Confirm then
+    begin
+      { Keep a reference before the editor can approve and release its handle. }
+      Approved := OpenEvent($100000, False, 'Local\Happy.Update.' + Ticket + '.Approved');
+      if Approved = 0 then
+        Exit;
+    end;
+    Result := SignalEvent(Ready);
+  finally
+    CloseHandle(Ready);
+  end;
+end;
 
 { The editor closes itself and flushes session data. Never terminate it or the router. }
 function EditorExited: Boolean;
 var
   Id: Integer;
-  Editor: THandle;
+  Editor, Approved: THandle;
+  Protocol: String;
 begin
-  Result := True;
+  { 1.2.1 did not supply a ticket. Development builds also used a one-way
+    ticket. Only the legacy flow accepts a process that already exited. }
+  Protocol := ExpandConstant('{param:HAPPYCONFIRM|}');
+  Result := Protocol = '';
   Id := StrToIntDef(ExpandConstant('{param:HAPPYPID|0}'), 0);
-  if (Id <= 0) or not WizardSilent then
+  if (Id <= 0) or not WizardSilent or ((Protocol <> '') and (Protocol <> '1')) then
     Exit;
   Editor := OpenProcess($100000, False, Id);
-  if Editor = 0 then
+  if (Editor = 0) and (Protocol = '1') then
     Exit;
+  Approved := 0;
   try
-    Result := WaitForSingleObject(Editor, 15000) = 0;
+    Result := AcknowledgeEditor(Protocol = '1', Approved);
+    if Result and (Editor <> 0) then
+      Result := WaitForSingleObject(Editor, 15000) = 0;
+    { An unrelated exit after a cancelled update is not consent. }
+    if Result and (Protocol = '1') then
+      Result := (Approved <> 0) and (WaitForSingleObject(Approved, 0) = 0);
   finally
-    CloseHandle(Editor);
+    if Approved <> 0 then
+      CloseHandle(Approved);
+    if Editor <> 0 then
+      CloseHandle(Editor);
   end;
 end;
 
@@ -150,6 +220,36 @@ var
 begin
   Flags := Attributes(Path);
   Result := (Flags <> $FFFFFFFF) and ((Flags and $400) <> 0);
+end;
+
+{ Existing or new interactive editors need write sharing to register. Keep this
+  read gate until the installed binary set and update receipt are complete. }
+function ReserveEditorGate: Boolean;
+var
+  Folder, Gate: String;
+begin
+  Result := True;
+  Folder := EditorFolder;
+  if (EditorGate <> 0) or not DirExists(Folder) then
+    Exit;
+  Gate := Folder + '\editor-update.lock';
+  Result := False;
+  if Redirected(Folder) or Redirected(Gate) then
+    Exit;
+  EditorGate := GateFile(Gate, $80000000, 1, 0, 4, $00200000, 0);
+  if EditorGate = THandle(-1) then
+    EditorGate := 0;
+  Result := EditorGate <> 0;
+end;
+
+procedure DeinitializeSetup;
+begin
+  ReleaseEditorGate;
+end;
+
+procedure DeinitializeUninstall;
+begin
+  ReleaseEditorGate;
 end;
 
 #ifndef FixtureDir
@@ -187,6 +287,7 @@ var
   Editor, Receipt: String;
   Ticks: Int64;
 begin
+  ReleaseEditorGate;
   try
     Editor := ExpandConstant('{app}\Happy.dll');
     if Redirected(Editor) or (CompareText(GetSHA256OfFile(Editor), '{#EditorDigest}') <> 0) then
@@ -237,10 +338,29 @@ end;
 { Setup only replaces the shared editor and the payload for future provisioning.
   The active router runs from Program Files. Keep its recovery shortcut until disconnect. }
 function EditorOpen: Boolean;
+var
+  Find: TFindRec;
+  App: String;
+  Image: THandle;
 begin
-#ifdef FixtureDir
-  Result := False;
-#else
+  Result := FindFirst(EditorFolder + '\editor-*-*.lock', Find);
+  if Result then
+  begin
+    FindClose(Find);
+    Exit;
+  end;
+  { An older editor in another session has no marker. A mapped executable
+    cannot be opened for writing. This check never writes or truncates it. }
+  App := ExpandConstant('{app}\Happy.exe');
+  if FileExists(App) then
+  begin
+    Image := GateFile(App, $40000000, 7, 0, 3, $00200000, 0);
+    Result := Image = THandle(-1);
+    if Result then
+      Exit;
+    CloseHandle(Image);
+  end;
+#ifndef FixtureDir
   Result := FindWindowByWindowName('Happy') <> 0;
 #endif
 end;
@@ -376,7 +496,7 @@ begin
      Redirected(ExpandConstant('{commonprograms}\Happy')) then
 #endif
     Result := CustomMessage('UnsafeFolder')
-  else if (not EditorExited) or EditorOpen then
+  else if (not ReserveEditorGate) or (not EditorExited) or EditorOpen then
     Result := CustomMessage('ExitEditor')
   else if not RuntimeReady then
   begin
@@ -395,11 +515,13 @@ begin
   end;
   if Result = '' then
     Result := BackupSettings;
+  if Result <> '' then
+    ReleaseEditorGate;
 end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := not EditorOpen and not RouterActive;
+  Result := ReserveEditorGate and not EditorOpen and not RouterActive;
   if not Result then
     SuppressibleMsgBox(CustomMessage('CloseHappy'), mbError, MB_OK, IDOK);
 end;

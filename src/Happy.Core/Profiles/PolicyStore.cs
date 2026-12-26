@@ -23,6 +23,25 @@ internal static class PolicyStore
     public static void Save(Policy next, Policy previous) =>
         SharedPolicy.Save(SharedHome, next, previous);
 
+    internal static string ReviewToken(Policy policy) => SharedPolicy.ReviewToken(policy);
+
+    internal static IDisposable LockReviewed(string token) =>
+        SharedPolicy.LockReviewed(SharedHome, token);
+
+    internal static Policy Restore(int number, Policy previous) =>
+        SharedPolicy.Restore(SharedHome, number, previous);
+
+    internal static bool HasCatalogChanges(Policy current) =>
+        SharedPolicy.HasCatalogChanges(SharedHome, current);
+
+    internal static Policy SaveCatalogs(
+        Policy previous,
+        IReadOnlyDictionary<string, Subscription> updates
+    ) => SharedPolicy.SaveCatalogs(SharedHome, previous, updates);
+
+    internal static IDisposable? TryClaimRefresh(string source, bool registered) =>
+        SharedPolicy.TryClaimRefresh(SharedHome, source, registered);
+
     // Only data files inherit Modify. Users cannot replace the directory or executables.
     internal static void Prepare(string folder)
     {

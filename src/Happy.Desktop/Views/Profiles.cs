@@ -72,12 +72,12 @@ public partial class Shell
         Finish(
             w,
             box,
-            () =>
+            async () =>
             {
                 if (choice.SelectedValue is not string route)
                     throw new Exception(Tr("Select a default route."));
                 if (route != current)
-                    Change(q =>
+                    await ChangeAsync(q =>
                     {
                         if (global)
                             q.DefaultRoute = route;
@@ -160,17 +160,20 @@ public partial class Shell
         next?.Invoke();
     }
 
-    async Task<Subscription> LoadSubscription(string url, bool registered, RefreshPath? path = null)
+    async Task<Subscription> LoadSubscription(
+        string url,
+        bool registered,
+        RefreshPath? path = null,
+        Func<bool>? ready = null,
+        Action? claimRegistration = null
+    )
     {
+        bool RouteReady() =>
+            (ready?.Invoke() ?? true) && (path == null || HasAppliedRoutes(path.Revision));
         Task<Subscription> Fetch(bool register) =>
             path?.Vpn is { } via
-                ? FetchThroughVpn(url, register, via, path.Revision)
-                : Subscription.Fetch(
-                    url,
-                    register,
-                    listStop.Token,
-                    path == null ? null : () => HasAppliedRoutes(path.Revision)
-                );
+                ? FetchThroughVpn(url, register, via, RouteReady)
+                : Subscription.Fetch(url, register, listStop.Token, RouteReady);
         try
         {
             return await Fetch(registered);
@@ -188,6 +191,7 @@ public partial class Shell
                 )
             )
                 throw new Exception(Tr("Registration cancelled. No device ID was sent."));
+            claimRegistration?.Invoke();
             return await Fetch(true);
         }
     }
@@ -223,6 +227,7 @@ public partial class Shell
                 )
                     throw new Exception(Tr("Enter a name and a valid HTTPS address."));
                 url = link.Password;
+                return Task.CompletedTask;
             },
             Tr("Load servers")
         );
@@ -252,17 +257,34 @@ public partial class Shell
             return;
         var snapshot = policy;
         var revision = id;
+        IDisposable? registration = null;
+        var router = RefreshRoute.Current();
         try
         {
             busy = true;
             Say(Tr("Refreshing "), RouteLabel(policy, k), "…");
             var old = policy.Feeds[k];
-            var loaded = await LoadSubscription(old.Source, old.Registered, path);
-            var fresh = await Task.Run(() => loaded.RefreshCatalog(old, policy.Profiles[k]));
+            bool Ready() => router.CanRequest(snapshot);
+            IDisposable Claim(bool registered) =>
+                PolicyStore.TryClaimRefresh(old.Source, registered)
+                ?? throw new ProviderNotice("This subscription is already being refreshed.");
+            using var claim = Claim(old.Registered);
+            var loaded = await LoadSubscription(old.Source, old.Registered, path, Ready, () =>
+                registration = Claim(true)
+            );
+            var fresh = await Task.Run(() => loaded.RefreshCatalog(old, snapshot.Profiles[k]));
             if (exiting || policy != snapshot)
                 return;
+            if (RefreshRoute.Current() != router)
+                throw new ProviderNotice("Routing changed. Try refreshing again.");
             busy = false;
-            Change(q => q.Feeds[k] = fresh);
+            if (fresh.Registered != old.Registered)
+                await ChangeAsync(q => q.Feeds[k] = fresh);
+            else
+                await PublishCatalogsAsync(
+                    snapshot,
+                    new Dictionary<string, Subscription> { [k] = fresh }
+                );
             ClearRefreshFailure(k);
             nextAttempt.Remove(k);
             ShowRefreshResult(fresh, policy.Profiles[k]);
@@ -280,9 +302,11 @@ public partial class Shell
                 true
             );
             failedRefresh = k;
+            RefreshEvidence(k, router.Revision, CurrentAccount(), path?.Vpn);
         }
         finally
         {
+            registration?.Dispose();
             busy = false;
         }
     }
@@ -453,12 +477,12 @@ public partial class Shell
         Finish(
             w,
             box,
-            () =>
+            async () =>
             {
                 if (list.SelectedItem is not ServerRow chosen)
                     throw new Exception(Tr("Select a server."));
                 bool separate = extra.IsChecked == true;
-                Change(q =>
+                await ChangeAsync(q =>
                 {
                     var dest = q.Put(
                         separate ? null : key,
@@ -568,7 +592,7 @@ public partial class Shell
             box.Children.Add(state);
         }
         Finish(w, box, () =>
-            Change(q =>
+            ChangeAsync(q =>
             {
                 var data =
                     secret.Password.Length > 0

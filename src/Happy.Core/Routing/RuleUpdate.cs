@@ -12,10 +12,15 @@ internal record RuleUpdate(
     string DefaultRoute,
     Rule[] Rules,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        Dictionary<string, string>? UserDefaults = null
+        Dictionary<string, string>? UserDefaults = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? ExpectedLaunch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? ExpectedState = null
 )
 {
     internal const int Limit = 2 * 1024 * 1024;
+    internal const int ItemLimit = 10_000;
     internal const int ScopeChanged = 7201,
         Stale = 7202,
         Invalid = 7203,
@@ -42,6 +47,26 @@ internal record RuleUpdate(
             throw new InvalidDataException("Invalid route update.");
     }
 
+    bool CountsFit() =>
+        Rules is { Length: <= ItemLimit } && UserDefaults is not { Count: > ItemLimit };
+
+    // The limits apply to the delegated pipe, including its complete envelope.
+    // A larger valid document can still use the full administrator-approved plan.
+    internal bool TryEncode(out byte[] payload)
+    {
+        if (CountsFit())
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(this, Options);
+            if (bytes.Length <= Limit)
+            {
+                payload = bytes;
+                return true;
+            }
+        }
+        payload = [];
+        return false;
+    }
+
     internal static RuleUpdate Decode(byte[] payload, string key)
     {
         Require(
@@ -59,11 +84,118 @@ internal record RuleUpdate(
         );
         Require(req.Operation == "stage" ? req.Previous == "" : Hex(req.Previous, 16));
         Require(
-            req.Rules != null
-                && req.Rules.Length <= 10000
-                && req.UserDefaults is not { Count: > 10000 }
+            req.ExpectedLaunch == null && req.ExpectedState == null
+                || req.Operation == "apply"
+                    && Hex(req.ExpectedLaunch, 32)
+                    && req.ExpectedState is "READY" or "DIRECT"
         );
+        Require(req.CountsFit());
         return req;
+    }
+
+    internal static Rule[] Order(IEnumerable<Rule> clean) =>
+        clean.OrderByDescending(r => r.Priority).ToArray();
+
+    // Keep the engine JSON unchanged. Store the version and both cut points in
+    // the administrator's protected scope file, never in the editor's request.
+    internal sealed record Boundary(int Active, int Paused)
+    {
+        internal string Stamp(string scope) =>
+            FormattableString.Invariant($"v1|{scope}|{Active}|{Paused}");
+
+        internal static bool TryRead(string stamp, string scope, out Boundary? approved)
+        {
+            approved = null;
+            if (!Hex(scope, 64))
+                return false;
+            if (stamp == scope)
+                return true; // Older workers saved the digest alone.
+            if (
+                stamp.Split('|') is not ["v1", var digest, var active, var paused]
+                || digest != scope
+                || !int.TryParse(active, out int a)
+                || !int.TryParse(paused, out int p)
+                || a < 3
+                || p < 3
+            )
+                return false;
+            var boundary = new Boundary(a, p);
+            if (boundary.Stamp(scope) != stamp)
+                return false;
+            approved = boundary;
+            return true;
+        }
+
+        internal static Boundary Inspect(string config)
+        {
+            var parts = config.Split('\n', 4);
+            Require(parts.Length == 4 && Hex(parts[0], 16));
+            int Cut(string json) =>
+                ProtectedLayoutV1.EditableStart(
+                    JsonNode.Parse(json)!["route"]!["rules"]!.AsArray()
+                );
+            return new(Cut(parts[1]), Cut(parts[2]));
+        }
+    }
+
+    internal static class ProtectedLayoutV1
+    {
+        internal const string RetiredV4 = "198.18.0.0/16";
+        internal const string RetiredV6 = "fc00:726c::/32";
+
+        static IEnumerable<JsonObject> Guards(bool tunnel)
+        {
+            yield return new JsonObject
+            {
+                ["ip_cidr"] = new JsonArray(RetiredV4, RetiredV6),
+                ["action"] = "reject",
+            };
+            if (tunnel)
+            {
+                yield return new JsonObject { ["port"] = 53, ["action"] = "hijack-dns" };
+                yield return new JsonObject { ["port"] = 853, ["action"] = "reject" };
+            }
+        }
+
+        internal static void AppendGuards(JsonArray rules, bool tunnel)
+        {
+            foreach (var guard in Guards(tunnel))
+                rules.Add(guard);
+        }
+
+        internal static int EditableStart(JsonArray rules)
+        {
+            int i = 0;
+            // Internal authenticated gateways are always ahead of the guards.
+            while (i < rules.Count && rules[i]?["inbound"] != null)
+                i++;
+            foreach (var guard in Guards(tunnel: true))
+            {
+                Require(i < rules.Count && JsonNode.DeepEquals(rules[i], guard));
+                i++;
+            }
+            Require(i < rules.Count);
+            // Refuse to erase a future protected condition after the v1 guards.
+            for (int j = i; j < rules.Count; j++)
+            {
+                Require(rules[j] is JsonObject);
+                foreach (var (key, _) in rules[j]!.AsObject())
+                    Require(
+                        key
+                            is "domain"
+                                or "domain_suffix"
+                                or "process_name"
+                                or "process_path"
+                                or "ip_cidr"
+                                or "user"
+                                or "action"
+                                or "server"
+                                or "outbound"
+                    );
+                Require(rules[j]!["action"]?.ToString() is "route" or "reject" or "resolve");
+            }
+            return i;
+        }
     }
 
     // Both the editor and privileged worker use this exact route compiler. Keys and
@@ -121,7 +253,7 @@ internal record RuleUpdate(
         Add(new(), fallback);
     }
 
-    internal string Rewrite(string config)
+    internal string Rewrite(string config, Boundary? approved = null)
     {
         var parts = config.Split('\n', 4);
         Require(parts.Length == 4 && Hex(parts[0], 16));
@@ -184,25 +316,14 @@ internal record RuleUpdate(
             Require(keys.Add(r.Key()));
             clean.Add(r);
         }
-        var sorted = clean.OrderByDescending(r => r.Priority).ToArray();
+        var sorted = Order(clean);
         string Replace(JsonObject router, bool pause)
         {
             var rules = router["route"]!["rules"]!.AsArray();
-            // The profile gateways, retired address block and DNS guards always
-            // precede user routes. Refuse an unknown protected configuration.
-            int cut = 0;
-            while (cut < rules.Count && rules[cut]!["inbound"] != null)
-                cut++;
-            Require(
-                cut + 3 < rules.Count
-                    && rules[cut]!["action"]?.ToString() == "reject"
-                    && rules[cut]!["ip_cidr"] is JsonArray
-                    && rules[cut + 1]!["port"]?.ToString() == "53"
-                    && rules[cut + 1]!["action"]?.ToString() == "hijack-dns"
-                    && rules[cut + 2]!["port"]?.ToString() == "853"
-                    && rules[cut + 2]!["action"]?.ToString() == "reject"
-            );
-            while (rules.Count > cut + 3)
+            int cut = ProtectedLayoutV1.EditableStart(rules);
+            if (approved != null)
+                Require(cut == (pause ? approved.Paused : approved.Active));
+            while (rules.Count > cut)
                 rules.RemoveAt(rules.Count - 1);
             Append(rules, sorted, DefaultRoute, wg, pause ? profiles : [], UserDefaults);
             return router.ToJsonString();

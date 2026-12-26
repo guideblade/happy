@@ -5,6 +5,7 @@ internal static partial class Tests
     private static void TestRouting()
     {
         TestPreviewDestinations();
+        TestDelegatedLimits();
         Policy p = new();
         string profile =
             "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=reality&sni=example.com&pbk="
@@ -234,6 +235,20 @@ internal static partial class Tests
             () => update.Rewrite(trusted.Replace("hijack-dns", "unknown")),
             "protected prefix missing"
         );
+        Fails<InvalidDataException>(
+            () => update.Rewrite(trusted.Replace(Engine.RetiredV4, "192.0.2.0/24")),
+            "the v1 protected layout requires the exact retired ranges"
+        );
+        var future = JsonNode.Parse(active.Router)!;
+        var futureRules = future["route"]!["rules"]!.AsArray();
+        futureRules.Insert(
+            RuleUpdate.ProtectedLayoutV1.EditableStart(futureRules),
+            new JsonObject { ["port"] = 8443, ["action"] = "reject" }
+        );
+        Fails<InvalidDataException>(
+            () => update.Rewrite(trusted.Replace(active.Router, future.ToJsonString())),
+            "the worker never strips an unknown system guard"
+        );
         var main = JsonNode.Parse(active.Router)!;
         var side = JsonNode.Parse(active.Compatibility!)!;
         Expect(
@@ -301,11 +316,11 @@ internal static partial class Tests
             "unaffected default"
         );
         Expect(
-            Engine.Plan(mixed, false, Engine.Local().inbound, a).Compatibility == null,
+            Engine.Plan(mixed, false, SampleInbound(), a).Compatibility == null,
             "unrelated profile isolated"
         );
         Expect(
-            Engine.Plan(mixed, false, Engine.Local().inbound, c).Compatibility != null,
+            Engine.Plan(mixed, false, SampleInbound(), c).Compatibility != null,
             "profile probe uses compatibility engine"
         );
         Fails<FormatException>(
@@ -373,7 +388,7 @@ internal static partial class Tests
             "pause and resume share address identities"
         );
         Expect(
-            JsonNode.Parse(Engine.Build(p, false, Engine.Local().inbound))!["experimental"] == null,
+            JsonNode.Parse(Engine.Build(p, false, SampleInbound()))!["experimental"] == null,
             "local probes isolated"
         );
         Engine.Check(cachedActive, true);
@@ -399,6 +414,75 @@ internal static partial class Tests
         p.Remove(a);
         Expect(p.Lookup("", "unmatched.test") == "Block", "deleted default");
         Engine.Check(Engine.Build(p), true);
+    }
+
+    private static void TestDelegatedLimits()
+    {
+        var policy = new Policy
+        {
+            Rules = Enumerable
+                .Range(0, RuleUpdate.ItemLimit)
+                .Select(i => new Rule("Exact host", $"h{i}.test", "Block"))
+                .ToList(),
+        };
+        RuleUpdate Prepare() =>
+            RuleClient.Prepare(
+                JsonSerializer.Deserialize<Policy>(policy.Serialize())!,
+                "apply",
+                "0123456789ABCDEF"
+            );
+        static void RequiresFull(RuleUpdate update)
+        {
+            int result = RuleClient
+                .Send(update, _ => throw new Exception("An oversize request started the worker."))
+                .GetAwaiter()
+                .GetResult();
+            Expect(result == RuleClient.FullApprovalRequired, "oversize needs explicit approval");
+            var payload = JsonSerializer.SerializeToUtf8Bytes(update, RuleUpdate.Options);
+            Fails<InvalidDataException>(
+                () => RuleUpdate.Decode(payload, Convert.ToHexString(SHA256.HashData(payload))),
+                "worker independently enforces delegated limits"
+            );
+        }
+        var atLimit = Prepare();
+        Expect(
+            atLimit.TryEncode(out var bytes)
+                && RuleUpdate
+                    .Decode(bytes, Convert.ToHexString(SHA256.HashData(bytes)))
+                    .Rules.Length == RuleUpdate.ItemLimit,
+            "exactly 10,000 effective rules fit"
+        );
+        policy.Rules.Add(new("Exact host", "extra.test", "Block"));
+        policy.Validate();
+        RequiresFull(Prepare());
+        policy.Rules.RemoveAt(policy.Rules.Count - 1);
+        policy.Lists.Add(new DomainList { Name = "More", Entries = ["extra.test"] });
+        policy.Validate();
+        RequiresFull(Prepare());
+        policy.Lists[0].Enabled = false;
+        Expect(Prepare().TryEncode(out _), "disabled lists do not consume the delegated budget");
+        var defaults = Enumerable
+            .Range(0, RuleUpdate.ItemLimit + 1)
+            .ToDictionary(i => $"S-1-5-21-1-2-3-{i}", _ => "Block");
+        RequiresFull(atLimit with { Rules = [], UserDefaults = defaults });
+        defaults.Remove("S-1-5-21-1-2-3-0");
+        Expect(
+            (atLimit with { Rules = [], UserDefaults = defaults }).TryEncode(out _),
+            "exactly 10,000 defaults fit"
+        );
+        var longer = atLimit with
+        {
+            Rules = atLimit
+                .Rules.Select(r =>
+                    r with
+                    {
+                        Match = new string('a', 60) + "." + new string('b', 55) + "." + r.Match,
+                    }
+                )
+                .ToArray(),
+        };
+        Expect(longer.TryEncode(out _), "large rule set alone fits");
+        RequiresFull(longer with { UserDefaults = defaults });
     }
 
     private static void TestPreviewDestinations()

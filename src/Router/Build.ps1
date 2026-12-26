@@ -1,12 +1,15 @@
 #Requires -Version 7.2
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputFile)
+param(
+    [Parameter(Mandatory, ParameterSetName='Build')][string]$OutputFile,
+    [Parameter(Mandatory, ParameterSetName='Test')][switch]$TestsOnly
+)
 $ErrorActionPreference = 'Stop'
-$out = [IO.Path]::GetFullPath($OutputFile, $PWD.Path)
+if (!$TestsOnly) { $out = [IO.Path]::GetFullPath($OutputFile, $PWD.Path) }
 $work = Join-Path $PSScriptRoot "../../artifacts/router-$([guid]::NewGuid().ToString('N'))"
 $version = 'v1.14.9'
 $env:GOTOOLCHAIN = 'go1.26.12'
-$env:GOPROXY = 'https://proxy.golang.org'
+if ($env:GOPROXY -ne 'off') { $env:GOPROXY = 'https://proxy.golang.org' }
 $env:CGO_ENABLED = '0'
 $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
@@ -18,6 +21,29 @@ if ($LASTEXITCODE -or $module.Sum -cne 'h1:q/CkUtdghc6I6zhb4NGQJXKgh/xxFS4iYZkCj
 [IO.Compression.ZipFile]::ExtractToDirectory($module.Zip, $work)
 Push-Location (Join-Path $work "github.com/sagernet/sing-box@$version")
 try {
+    function Replace-RouterSource([string]$Path, [string]$Before, [string]$After) {
+        $file = (Resolve-Path -LiteralPath $Path).Path
+        $code = [IO.File]::ReadAllText($file)
+        $index = $code.IndexOf($Before, [StringComparison]::Ordinal)
+        if ($index -lt 0 -or $index -ne $code.LastIndexOf($Before, [StringComparison]::Ordinal)) {
+            throw "Review the Windows router patch for $Path."
+        }
+        [IO.File]::WriteAllText($file, $code.Replace($Before, $After))
+    }
+
+    # Fold once per rule when loading, then once per connection rather than once
+    # for every candidate rule. Keep the original spelling for the observer.
+    Copy-Item -LiteralPath "$PSScriptRoot/process_key_windows.go" -Destination adapter
+    Copy-Item -LiteralPath "$PSScriptRoot/process_key_windows_test.go" -Destination adapter
+    Replace-RouterSource 'adapter/platform.go' 'type ConnectionOwner struct {' "type ConnectionOwner struct {`n`tProcessPathKey string"
+    foreach ($kind in 'name', 'path') {
+        $matcher = "route/rule/rule_item_process_$kind.go"
+        Replace-RouterSource $matcher 'rule.processMap[processName]' 'rule.processMap[adapter.ProcessKey(processName)]'
+    }
+    Replace-RouterSource 'route/rule/rule_item_process_name.go' 'filepath.Base(metadata.ProcessInfo.ProcessPath)' 'filepath.Base(metadata.ProcessInfo.ProcessPathKey)'
+    Replace-RouterSource 'route/rule/rule_item_process_path.go' 'r.processMap[metadata.ProcessInfo.ProcessPath]' 'r.processMap[metadata.ProcessInfo.ProcessPathKey]'
+    Replace-RouterSource 'route/process_cache.go' 'metadata.ProcessInfo = processInfo' "processInfo.ProcessPathKey = adapter.ProcessKey(processInfo.ProcessPath)`n`tmetadata.ProcessInfo = processInfo"
+
     # Reuse the upstream user matcher with a canonical SID. Resolve the token and
     # executable on the same process handle. Losing access never invents a user.
     $search = 'common/process/searcher_windows.go'
@@ -48,7 +74,14 @@ try {
             r.logger.InfoContext(ctx, "found process path: ", processInfo.ProcessPath)
 '@)
     [IO.File]::WriteAllText((Resolve-Path $path), $code)
-    go build -mod=readonly -trimpath -buildvcs=false -tags 'with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls' -ldflags '-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=1.14.9-happy.1' -o $out ./cmd/sing-box
+    & "$PSScriptRoot/Observe.ps1"
+    $tags = 'with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls'
+    go test -mod=readonly -buildvcs=false ./adapter/process_key_windows.go ./adapter/process_key_windows_test.go
+    if ($LASTEXITCODE) { throw 'Windows process matching tests failed.' }
+    go test -mod=readonly -trimpath -buildvcs=false -tags $tags -run '^TestHappy' ./route
+    if ($LASTEXITCODE) { throw 'Windows decision record tests failed.' }
+    if ($TestsOnly) { return }
+    go build -mod=readonly -trimpath -buildvcs=false -tags $tags -ldflags '-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=1.14.9-happy.2' -o $out ./cmd/sing-box
     if ($LASTEXITCODE) { throw 'Windows router build failed.' }
 } finally {
     Pop-Location

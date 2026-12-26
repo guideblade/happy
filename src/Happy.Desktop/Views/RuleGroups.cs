@@ -29,7 +29,7 @@ public partial class Shell
     sealed class RuleIndex
     {
         internal readonly Policy Policy;
-        internal readonly Dictionary<string, List<Rule>> Subscriptions;
+        internal readonly Dictionary<string, IReadOnlyList<Rule>> Subscriptions;
         internal readonly ILookup<string, Rule> Groups;
         readonly Dictionary<string, RuleGroup> assigned;
 
@@ -37,10 +37,10 @@ public partial class Shell
 
         readonly Dictionary<Rule, string> searchText = new(ReferenceEqualityComparer.Instance);
 
-        internal RuleIndex(Policy policy)
+        internal RuleIndex(Policy policy, CompiledPolicy plan)
         {
             Policy = policy;
-            Subscriptions = policy.ListContributions();
+            Subscriptions = new(plan.Contributions);
             foreach (var list in policy.Lists.Where(list => !list.Enabled && !list.IsBlocking))
                 Subscriptions[list.Id] = list.Rules().ToList();
             assigned = policy.GroupAssignments();
@@ -132,7 +132,7 @@ public partial class Shell
                 : Tr("Turn on all rules in this group, including hidden matches.")
         );
         // Automation peers toggle the checked state without raising Click.
-        void SaveSwitch(object sender, RoutedEventArgs e)
+        async void SaveSwitch(object sender, RoutedEventArgs e)
         {
             if (button.IsChecked == enabled)
                 return;
@@ -143,7 +143,8 @@ public partial class Shell
                     button.IsChecked = false;
                     return;
                 }
-                Change(copy => update(copy, button.IsChecked == true));
+                bool next = button.IsChecked == true;
+                await ChangeAsync(copy => update(copy, next));
                 // Saving rebuilds the rows. Animate only the replacement for this switch.
                 if (Motion.Enabled && switches.TryGetValue(key, out var replacement))
                     replacement.Loaded += Slide;
@@ -340,7 +341,7 @@ public partial class Shell
             ruleIndex = preparingRules.Result;
         preparingRules = null;
         if (ruleIndex?.Policy != policy)
-            ruleIndex = new RuleIndex(policy);
+            ruleIndex = new RuleIndex(policy, plan);
         string query = Search.Text.Trim();
         bool Has(string s) => s.Contains(query, StringComparison.OrdinalIgnoreCase);
         int shown = 0,
@@ -660,7 +661,12 @@ public partial class Shell
         w.ContentRendered += (_, _) => name.Focus();
         if (group == null)
         {
-            Finish(w, box, () => Change(q => q.Organize(null, name.Text, [])), Tr("Create group"));
+            Finish(
+                w,
+                box,
+                () => ChangeAsync(q => q.Organize(null, name.Text, [])),
+                Tr("Create group")
+            );
             return;
         }
         var details = new TextBlock
@@ -674,7 +680,7 @@ public partial class Shell
         box.Children.Add(details);
         var search = new TextBox();
         Field(box, "RuleSearch", Tr("Find existing rules"), search);
-        var index = ruleIndex?.Policy == policy ? ruleIndex : new RuleIndex(policy);
+        var index = ruleIndex?.Policy == policy ? ruleIndex : new RuleIndex(policy, plan);
         var selected = policy.Rules.Where(r => index.Owner(r) == group).ToHashSet();
         var count = new TextBlock { Foreground = Paint("AccentText"), FontSize = 13 };
         var rows = policy.Rules.OrderByDescending(selected.Contains).ToArray();
@@ -762,7 +768,7 @@ public partial class Shell
         Finish(
             w,
             box,
-            () => Change(q => q.Organize(group.Id, name.Text, selected)),
+            () => ChangeAsync(q => q.Organize(group.Id, name.Text, selected)),
             Tr("Save group")
         );
     }

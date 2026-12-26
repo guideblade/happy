@@ -2,8 +2,65 @@ namespace Happy.Tests;
 
 internal static partial class Tests
 {
+    static void TestColdProvision()
+    {
+        var directory = Directory.CreateTempSubdirectory("happy-provision-");
+        string marker = Path.Combine(directory.FullName, "ready.txt");
+        try
+        {
+            File.WriteAllText(marker, Engine.Hash);
+            int Install()
+            {
+                Expect(!File.Exists(marker), "invalidate old approval before replacing binaries");
+                return 0;
+            }
+            bool committed = false;
+            void Commit()
+            {
+                Expect(!File.Exists(marker), "new config and scope precede publication");
+                committed = true;
+            }
+            Expect(
+                Machine.ProvisionCold(marker, () => 170, Commit) == 170
+                    && !committed
+                    && !File.Exists(marker),
+                "a failed service install cannot start an old plan"
+            );
+            Expect(
+                Machine.ProvisionCold(marker, Install, null) == 0 && File.ReadAllText(marker) == "",
+                "service-only setup is installed but still requires a reviewed plan"
+            );
+            Fails<IOException>(
+                () =>
+                    Machine.ProvisionCold(marker, Install, () =>
+                        throw new IOException("scope write failed")
+                    ),
+                "propagate a failed final settings write"
+            );
+            Expect(!File.Exists(marker), "interrupted cold upgrade remains unavailable");
+            Expect(
+                Machine.ProvisionCold(marker, Install, Commit) == 0
+                    && committed
+                    && File.ReadAllText(marker) == Engine.Hash,
+                "reviewed retry publishes a complete installation"
+            );
+            using var busy = File.OpenRead(marker);
+            committed = false;
+            Fails<IOException>(
+                () => Machine.ProvisionCold(marker, Install, Commit),
+                "abort before replacement if old approval is locked"
+            );
+            Expect(!committed && File.ReadAllText(marker) == Engine.Hash, "prior approval intact");
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     static void TestRouterUpgrade()
     {
+        TestColdProvision();
         const string rev = "1234567890ABCDEF";
         Expect(!Machine.Routine("router-update"), "router replacement requires Windows approval");
         Expect(
@@ -32,8 +89,10 @@ internal static partial class Tests
             new("Domain", "vpn.example", profile),
             new("App", SampleApplication, "Direct"),
         ];
-        var gateway = PingGateway.Create();
-        Expect(!Machine.RequiresScopedRouter(policy), "shared rules can use the legacy engine");
+        var gateway = SampleGateway;
+        Expect(Machine.RequiresScopedRouter(policy), "global apps require Windows case matching");
+        policy.SetRouteGroupEnabled("Direct", false);
+        Expect(!Machine.RequiresScopedRouter(policy), "disabled apps need no matcher");
         var scoped = new Rule("App", SampleApplication, "Block", "S-1-5-21-1-2-3-1001");
         policy.Rules.Add(scoped);
         Expect(Machine.RequiresScopedRouter(policy), "an account override requires the new engine");
@@ -41,6 +100,7 @@ internal static partial class Tests
         Expect(!Machine.RequiresScopedRouter(policy), "disabled overrides do not force an upgrade");
         policy.SetRouteGroupEnabled("Block", true, scoped.UserSid);
         policy.Rules.Remove(scoped);
+        policy.SetRouteGroupEnabled("Direct", true);
         var active = Engine.Plan(policy, ping: gateway, observeTraffic: false);
         var paused = Engine.Plan(policy, true, observeTraffic: false);
         const string compat = "{\"marker\":\"compatibility engine\"}";
@@ -90,6 +150,7 @@ internal static partial class Tests
             "refuse unexpected protected engine"
         );
 
+        TestInterruptedUpgrade(rev);
         foreach (
             var scenario in new[]
             {
@@ -199,6 +260,125 @@ internal static partial class Tests
                 Expect(
                     directory.GetFiles("*.previous").Any() == blocked,
                     "retain rollback copies on failed stop: " + scenario
+                );
+            }
+            finally
+            {
+                directory.Delete(true);
+            }
+        }
+    }
+
+    static void TestInterruptedUpgrade(string revision)
+    {
+        for (int step = 0; step <= 6 + RuleHashes.Files.Count; step++)
+        {
+            var directory = Directory.CreateTempSubdirectory("happy-reconcile-");
+            try
+            {
+                var root = directory.FullName;
+                var folder = directory.CreateSubdirectory("Private").FullName;
+                var manifest = Path.Combine(folder, "router-upgrade.json");
+                var scope = Path.Combine(folder, "rules.scope");
+                File.WriteAllText(scope, "approved");
+                bool paused = step % 2 == 1;
+                if (paused)
+                    File.WriteAllText(Path.Combine(folder, "pause"), "pause");
+                string[] paths =
+                [
+                    Path.Combine(root, "Guard.exe"),
+                    Path.Combine(root, "Switch.exe"),
+                    Path.Combine(folder, Engine.CoreName),
+                    .. RuleHashes
+                        .Files.Keys.Order(StringComparer.Ordinal)
+                        .Select(name => Path.Combine(folder, name)),
+                    Path.Combine(folder, "logs.sid"),
+                    Path.Combine(folder, "config.bin"),
+                    Path.Combine(root, "ready.txt"),
+                ];
+                string? Old(string path) =>
+                    Path.GetFileName(path) == "logs.sid" ? null : "old-" + Path.GetFileName(path);
+                bool Intact() =>
+                    paths.All(path =>
+                        Old(path) == null ? !File.Exists(path) : File.ReadAllText(path) == Old(path)
+                    );
+                // Leave the journal and files exactly as after an updater exits
+                // between any two moves, including before final confirmation.
+                using (var staged = new Machine.RouterFiles())
+                {
+                    foreach (var path in paths)
+                    {
+                        if (Old(path) is { } previous)
+                            File.WriteAllText(path, previous);
+                        staged.Stage(path, Encoding.UTF8.GetBytes("new-" + Path.GetFileName(path)));
+                    }
+                    staged.Begin(root, revision, paused, hasSwitch: true, hasWorker: true);
+                    var transaction = JsonNode.Parse(File.ReadAllText(manifest))![
+                        "Transaction"
+                    ]!.ToString();
+                    foreach (var path in paths.Take(step))
+                        File.Move(path + "." + transaction, path, true);
+                }
+                bool unlocked = step == 4;
+                int stops = 0,
+                    starts = 0;
+                int Recover() =>
+                    Machine.RouterFiles.Recover(
+                        root,
+                        () => unlocked,
+                        () =>
+                        {
+                            stops++;
+                            return true;
+                        },
+                        (rev, pause) =>
+                        {
+                            starts++;
+                            return rev == revision && pause == paused && Intact();
+                        }
+                    );
+                if (step == 3)
+                {
+                    var data = File.ReadAllText(manifest);
+                    var invalid = JsonNode.Parse(data)!;
+                    invalid["Transaction"] = "..\\outside";
+                    File.WriteAllText(manifest, invalid.ToJsonString());
+                    Expect(
+                        Recover() == Machine.RestoreFailed && stops == 0,
+                        "invalid transaction retained"
+                    );
+                    File.WriteAllText(manifest, data);
+                }
+                if (step == 5)
+                {
+                    File.WriteAllText(scope, "changed");
+                    Expect(
+                        Recover() == Machine.RestoreFailed && stops == 0,
+                        "changed approval refuses recovery"
+                    );
+                    File.WriteAllText(scope, "approved");
+                }
+                if (step == 7)
+                {
+                    var result = Machine.RouterFiles.Recover(
+                        root,
+                        () => false,
+                        () => true,
+                        (_, _) => false
+                    );
+                    Expect(
+                        result == Machine.RecoveryUnverified && Intact() && File.Exists(manifest),
+                        "interrupted confirmation leaves an idempotent recovery record"
+                    );
+                }
+                Expect(
+                    Recover() == Machine.Restored
+                        && Intact()
+                        && !File.Exists(manifest)
+                        && Recover() == 0
+                        && stops == (unlocked ? 0 : 1)
+                        && starts == stops,
+                    $"restore verified files after replacement {step}, preserve emergency unlock"
                 );
             }
             finally

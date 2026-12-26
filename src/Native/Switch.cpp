@@ -155,6 +155,23 @@ void execute(const wstring &verb, const wstring &rev)
 {
     if (!valid(verb, rev))
         throw DWORD(ERROR_INVALID_PARAMETER);
+    if (verb != L"off" && verb != L"verify")
+    {
+        auto journal = root + L"\\Private\\router-upgrade.json";
+        if (GetFileAttributesW(journal.c_str()) != INVALID_FILE_ATTRIBUTES ||
+            GetLastError() != ERROR_FILE_NOT_FOUND)
+            throw DWORD(7210); // Interrupted update, elevated recovery required.
+    }
+    if (verb == L"on" || verb == L"rules")
+    {
+        // A disconnected install may have stopped before publishing the reviewed
+        // plan. Older controllers can still ask for a previous config.bin.
+        WIN32_FILE_ATTRIBUTE_DATA marker{};
+        if (!GetFileAttributesExW((root + L"\\ready.txt").c_str(), GetFileExInfoStandard, &marker) ||
+            (marker.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+            (!marker.nFileSizeLow && !marker.nFileSizeHigh))
+            throw(verb == L"rules" ? DWORD(7201) : revisionMismatch); // Ask for full approval.
+    }
     if (verb == L"rules")
     {
         ruleWorker(rev);
