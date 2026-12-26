@@ -245,25 +245,64 @@ void clearPolicy()
     tx.commit();
 }
 
+#include "Lan.hpp"
+
 struct Tunnel
 {
     HANDLE h;
     UINT64 luid = 0;
-    void set(UINT64 id)
+    vector<LanSubnet> lan;
+    int lanEnd = firstLanFilter;
+    ULONGLONG nextLanCheck = 0;
+
+    void replace(UINT64 id, const vector<LanSubnet> &subnets)
     {
-        if (id == luid)
-            return;
         Tx t(h);
-        for (int n = 0; n < 4; n++)
+        if (id != luid)
+            for (int n = 0; n < 4; n++)
+            {
+                if (luid)
+                    removeOne(h, 201 + n);
+                if (id)
+                    filter(h, 201 + n, layers[n], 0, true,
+                           {cond(FWPM_CONDITION_IP_LOCAL_INTERFACE, FWP_UINT64, (UINT64)&id)});
+            }
+        int nextEnd = lanEnd;
+        if (lan != subnets)
         {
-            if (luid)
-                removeOne(h, 201 + n);
-            if (id)
-                filter(h, 201 + n, layers[n], 0, true,
-                       {cond(FWPM_CONDITION_IP_LOCAL_INTERFACE, FWP_UINT64, (UINT64)&id)});
+            for (int i = firstLanFilter; i < lanEnd; ++i)
+                removeOne(h, i);
+            nextEnd = addLanFilters(h, subnets);
         }
         t.commit();
+        lanEnd = nextEnd;
+    }
+    void set(UINT64 id)
+    {
+        auto now = GetTickCount64();
+        if (id == luid && (!id || now < nextLanCheck))
+            return;
+        // The physical adapter or its prefix may change while the TUN stays up.
+        auto subnets = id ? lanSubnets() : vector<LanSubnet>{};
+        nextLanCheck = now + 2000;
+        if (id == luid && lan == subnets)
+            return;
+        try
+        {
+            replace(id, subnets);
+        }
+        catch (DWORD)
+        {
+            if (subnets.empty())
+                throw;
+            // The failed transaction rolled back. Remove any stale exceptions
+            // and keep the tunnel usable even if WFP rejected a LAN permit.
+            subnets.clear();
+            replace(id, subnets);
+            nextLanCheck = now + 30000;
+        }
         luid = id;
+        lan = move(subnets);
     }
     bool refresh()
     {

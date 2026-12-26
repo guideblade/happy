@@ -47,6 +47,7 @@
   "Choose a different VPN or Direct for this subscription.": "Выберите другой VPN или прямое подключение для этой подписки.",
   "This subscription route is no longer circular.": "Подписка больше не обновляется через собственный VPN.",
   "Turn on the selected route group before adding this exception.": "Включите группу выбранного маршрута, прежде чем добавить исключение.",
+  "Devices on the same private subnet can now reach TCP servers on this PC when Windows Firewall allows it. If you’re already connected, choose Update router in Logs.": "Теперь устройства в той же частной подсети могут подключаться к TCP-серверам на этом компьютере, если это разрешает брандмауэр Windows. Если вы уже подключены, в разделе «Журнал» нажмите «Обновить маршрутизатор».",
   "Happy New Year!": "С наступающим Новым годом!",
   "Snowfall": "Снегопад",
   "Couldn’t save the snowfall setting.": "Не удалось сохранить настройку снегопада.",

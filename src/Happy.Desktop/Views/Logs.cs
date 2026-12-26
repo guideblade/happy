@@ -473,12 +473,13 @@ public partial class Shell
         var state = logMonitor?.State;
         if (updatingRouter)
             state = TrafficState.Connecting;
-        bool accountUpdate = !updatingRouter && routerAvailable;
-        LogUpgradeTitle.Text = accountUpdate
-            ? Tr("Update the router for app and account rules")
-            : Tr("Update the router to view logs");
+        bool available = !updatingRouter && routerStatus.UpdateAvailable;
+        LogUpgradeTitle.Text =
+            !available ? Tr("Update the router to view logs")
+            : routerStatus.ScopedReady ? Tr("Router update available")
+            : Tr("Update the router for app and account rules");
         LogUpgrade.Visibility =
-            state == TrafficState.UpdateRequired || accountUpdate
+            state == TrafficState.UpdateRequired || available
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         LogScroll.Visibility =

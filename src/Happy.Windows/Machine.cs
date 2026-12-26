@@ -28,35 +28,53 @@ static partial class Machine
     internal const string ScopedUpdateMessage =
         "Update the router or reconnect Happy before applying app or account rules.";
 
+    // A Guard update can be optional even for a policy with account defaults.
+    // The first SID-aware build used the same engine but predates those defaults.
+    internal static (bool UpdateAvailable, bool ScopedReady) RouterSupport(
+        string guard,
+        bool currentEngine,
+        bool userDefaults
+    )
+    {
+        bool current = guard == Native.Hash;
+        bool observer = current || ObserverHashes.Contains(guard);
+        bool compatible = observer || guard is PreviousGuard or ReplacementGuard;
+        bool supportsDefaults =
+            current
+            || guard is LocalObserver130 or LocalObserverLan or LocalObserverDualStack
+            || PublishedRouters.Any(build => build.Guard == guard && build.AccountDefaults);
+        return (
+            compatible && !(currentEngine && current),
+            currentEngine && observer && (!userDefaults || supportsDefaults)
+        );
+    }
+
     // Private is inaccessible to the editor. The protected public marker is
     // written last, after the engine and any authorized worker are in place.
-    static bool ScopedRouterReady(bool userDefaults = false)
+    internal static (bool UpdateAvailable, bool ScopedReady) RouterStatus(bool userDefaults = false)
     {
         try
         {
-            if (File.ReadAllText(ReadyFile) != Engine.Hash)
-                return false;
-            if (!userDefaults)
-                return true;
-            // The first SID-aware installation used the same router binary,
-            // but its Guard and rule worker predate account defaults. Both
-            // helpers are provisioned together before writing the marker.
             using var guard = File.OpenRead(Guard);
-            return Convert.ToHexString(SHA256.HashData(guard)) == Native.Hash;
+            return RouterSupport(
+                Convert.ToHexString(SHA256.HashData(guard)),
+                File.Exists(ReadyFile) && File.ReadAllText(ReadyFile) == Engine.Hash,
+                userDefaults
+            );
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return false;
+            return default;
         }
     }
 
     internal static bool RequiresScopedRouter(Policy policy) =>
         CompiledPolicy.NeedsCurrentRouter(policy.UserDefaults.Count, policy.EnabledPersonalRules());
 
-    internal static bool RouterUpdateAvailable => !ScopedRouterReady();
+    internal static bool RouterUpdateAvailable => RouterStatus().UpdateAvailable;
 
     internal static bool MissingScopedRouter(Policy policy) =>
-        RequiresScopedRouter(policy) && !ScopedRouterReady(policy.UserDefaults.Count > 0);
+        RequiresScopedRouter(policy) && !RouterStatus(policy.UserDefaults.Count > 0).ScopedReady;
 
     public record Counts(uint Missing, uint Dns, uint Denied, uint Reset, uint Timeout);
 
@@ -153,18 +171,33 @@ static partial class Machine
         string Version,
         string Installer,
         string Guard,
-        string Switch
+        string Switch,
+        bool AccountDefaults
     );
 
     internal static readonly PublishedRouter[] PublishedRouters =
     [
         new(
+            "1.3.0",
+            "542C950CEA501D2A66B814644A51A0B9AD6AFDD5F1BA8C401407EC633D1F0524",
+            "ABCAFDF2813CD7B4143DB159A30E8E9B154CC3427247DE4BD56167D0DF82ED07",
+            "22173425B07581EBE8DAE0A502B910345D2A6C162B0C7A5E0557D14340FE6FF3",
+            AccountDefaults: true
+        ),
+        new(
             "1.2.1",
             "4FBF4DF6E19B07D4451E5FC429C28347862E06515AF00FC92CFA7B53766641F6",
             "003C37BFF020F5614CAA6869C8FCDB5EE0E99EF6A51CD4AF5DB19860C1A4ED90",
-            "F0E3AE7825E492D24414093D0F3E15B5737D4E5F39D6FA1F924158F4108A2D7A"
+            "F0E3AE7825E492D24414093D0F3E15B5737D4E5F39D6FA1F924158F4108A2D7A",
+            AccountDefaults: false
         ),
     ];
+    internal const string LocalObserverDualStack =
+        "D72134FBCD2EA9213D1D11FC0805D751513D1D1283FF1CA50915FBDA42E062D7";
+    internal const string LocalObserverLan =
+        "DBAAC27DF0BC9E4D5200388D73AA4FE13CFA4DD5ECC58A6DC902D4A64348B1CB";
+    internal const string LocalObserver130 =
+        "6AA14987903A2C7539C79837C2489660F122FD936294D4521F0FCE2D4555197F";
     const string LocalObserver121 =
         "5B12111430223819F94C6A409105E2E42E24D201B62C13E90C8BE84385AFAB1B";
     const string FirstObserver = "1C2760BAC45EBCEC662449050FF18222D05F0FAD046A058C6C9A88B8CD27AEA3";
@@ -180,6 +213,9 @@ static partial class Machine
     static readonly string[] ObserverHashes =
     [
         .. PublishedRouters.Select(build => build.Guard),
+        LocalObserverDualStack,
+        LocalObserverLan,
+        LocalObserver130,
         LocalObserver121,
         FirstAccountObserver,
         Observer110,
@@ -251,6 +287,9 @@ static partial class Machine
                 Native.SwitchHash,
                 [
                     .. PublishedRouters.Select(build => build.Switch),
+                    "63A6D2317FFFAFEABBCEE308AA5B0B0490133BAD6A7C3E74E564AC5B3DDCD126",
+                    "650608F7C0FAB61C6E2D8C6700E7F9E6C52F4F7EA4896286AA4902242F6BDF70",
+                    "AB4D2401178AA00106B56072BA206A8A9E1E9FA73603831187E5952B444E753D",
                     "48CA391D67B42BF6363B0B1C2C629BF3BA7A7465AEBC7AC1650E7D009877B251",
                     "1E72E25E842321BD6E4BE99D66C73E70BA5F654D0CCAA2EAD691DF6D1E89F87D",
                     "BDECB14DFEA4C918B02B41D91C606E5691588CF5D585880AD929A2DA3A8C9276",
@@ -354,7 +393,7 @@ static partial class Machine
             {
                 if (!ControlsEnabled())
                     return PowerApproval.Access;
-                if (action == "on" && (!HasObserver() || !ScopedRouterReady(userDefaults: true)))
+                if (action == "on" && !RouterStatus(userDefaults: true).ScopedReady)
                     return PowerApproval.RouterUpdate;
                 return null;
             });

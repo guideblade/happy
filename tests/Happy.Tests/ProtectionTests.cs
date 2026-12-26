@@ -20,6 +20,31 @@ internal static partial class Tests
                 ),
             "each compatible published build has an unambiguous pair of Windows components"
         );
+        var published130 = builds.Single(b => b.Version == "1.3.0");
+        foreach (
+            var guard in new[]
+            {
+                Machine.LocalObserverDualStack,
+                Machine.LocalObserverLan,
+                Machine.LocalObserver130,
+                published130.Guard,
+            }
+        )
+        {
+            Expect(
+                Machine.RouterSupport(guard, true, true) == (true, true)
+                    && Machine.RouterSupport(guard, true, false) == (true, true)
+                    && Machine.RouterSupport(guard, false, true) == (true, false),
+                "compatible Guards offer an update without losing account defaults on a current engine"
+            );
+        }
+        Expect(
+            Machine.RouterSupport(Native.Hash, true, true) == (false, true)
+                && Machine.RouterSupport(Native.Hash, false, false) == (true, false)
+                && Machine.RouterSupport(new string('0', 64), true, true) == (false, false)
+                && builds.All(b => Machine.RouterSupport(b.Guard, false, false) == (true, false)),
+            "only recognized builds can upgrade and both Guard and the engine must be current"
+        );
         foreach (var state in new[] { "READY", "DIRECT" })
         {
             Shell.BannerAction Next(
@@ -39,7 +64,8 @@ internal static partial class Tests
                 "updating an older engine leaves edits pending for separate approval"
             );
             Expect(
-                Next(true, true, false) == Shell.BannerAction.Apply
+                Next(true, false, false) == Shell.BannerAction.Router
+                    && Next(true, true, false) == Shell.BannerAction.Apply
                     && Next(true, true, true, true) == Shell.BannerAction.None,
                 "compatible rules can be applied without a duplicate update prompt"
             );

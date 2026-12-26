@@ -86,6 +86,14 @@ The switch in the top right controls the entire PC. Turning it on enables lockdo
 
 **Connection → Pause VPNs** keeps lockdown enabled. Direct rules and Direct defaults continue to work. VPN routes stay blocked until you choose **Resume VPNs**. With no VPN profiles there is nothing to pause. If the router itself is down, even Direct rules can be unavailable. Use the independent Emergency Unlock shortcut if needed.
 
+### Reach a local server from another device
+
+While the Happy router is running, devices on the same IPv4 or IPv6 subnet can connect to TCP servers on this PC over a physical Ethernet or Wi-Fi adapter with the Windows **Private** network profile. Windows Firewall still decides which apps and ports accept connections. Outbound rules, UDP and forwarding stay unchanged.
+
+If you updated Happy while connected, choose **Update router** in the banner. With pending edits, use **Logs → Update router** to keep those edits pending. Connections may pause briefly.
+
+For example, run `pnpm dev --host` in a Vite project. On your phone, open the URL with the PC’s Wi-Fi or Ethernet address and the port Vite printed. Skip the RouteLock adapter address (`172.29.227.1`).
+
 ### Open Happy at sign-in
 
 Under **Settings → Startup**, select **Start Happy in the tray when I sign in**. Click the tray icon or launch Happy from Start to open the window. Clear the checkbox to disable automatic startup. If Windows has disabled Happy under **Settings → Apps → Startup**, enable it there too.

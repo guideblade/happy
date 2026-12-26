@@ -26,6 +26,14 @@ An interrupted installer transfer can restart once with a fresh temporary file. 
 
 Starting with 1.3.0, the initiating editor and Setup share a unique pair of events. Setup reserves the machine-wide editor update and signals readiness. The editor checks for new work, activation and changes in update eligibility before it approves this attempt and exits normally. Setup requires both approval and process exit. Closing the editor after a cancelled attempt cannot authorize installation. Older editors still use their original exit protocol. The running router is independent of this handoff.
 
+## Local server access
+
+While the router runs, Guard adds dynamic soft permits at the IPv4 and IPv6 WFP receive/accept layers for inbound TCP from an on-link subnet of an active physical Ethernet or Wi-Fi adapter. The connection must arrive on that adapter under the Windows Private profile. Windows Firewall can still block the listener. The exception leaves outbound lockdown, UDP and forwarding rules unchanged.
+
+Windows can [reauthorize an incoming connection on a reply](https://learn.microsoft.com/en-us/windows/win32/fwp/ale-re-authorization). The arrival interface is empty on that check. A second receive/accept permit requires reauthorization, an empty arrival interface and the same physical adapter as the next hop. Both permits check the local interface, both endpoint addresses and the original and current Private profiles.
+
+Windows can [classify IPv4 traffic to dual-stack sockets at the IPv6 layer](https://learn.microsoft.com/en-us/windows/win32/fwp/application-layer-enforcement--ale-). Each IPv4 subnet therefore has matching IPv4-mapped IPv6 permits for both endpoints. For example, the IPv4 prefix `192.168.1.0/24` becomes `::ffff:192.168.1.0/120`.
+
 ## Route observations
 
 The Windows router reads the primary token SID and image path from one process handle. It uses the upstream user condition alongside the destination or executable condition. The four priority tiers are account destinations, Global destinations, account apps and Global apps. Missing identity falls back to Global rules. A path’s installation group never grants account access. Scoped updates require the account-aware router.

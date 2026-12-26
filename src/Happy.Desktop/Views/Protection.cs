@@ -140,7 +140,7 @@ public partial class Shell
     }
 
     BannerAction bannerAction;
-    bool routerAvailable;
+    (bool UpdateAvailable, bool ScopedReady) routerStatus;
 
     // A newer editor can coexist with an older running service. Installing the
     // router must never imply approval of a new set of saved routes.
@@ -209,8 +209,12 @@ public partial class Shell
         // A starting router has no confirmed revision to compare with the saved settings.
         bool stable = running && s.State is "READY" or "DIRECT" && s.Rev.Length != 0;
         bool pending = stable && s.Rev != id;
-        routerAvailable =
-            !updatingRouter && stable && s.Mode == "ON" && Machine.RouterUpdateAvailable;
+        routerStatus =
+            !updatingRouter && stable && s.Mode == "ON"
+                ? Machine.RouterStatus(plan.UserDefaults.Count > 0)
+                : default;
+        bool routerRequired =
+            routerStatus.UpdateAvailable && plan.RequiresCurrentRouter && !routerStatus.ScopedReady;
         bool trial = s.Mode == "TRIAL";
         bool installed = Machine.Installed;
         var paused = running && s.State == "DIRECT";
@@ -285,8 +289,8 @@ public partial class Shell
             s.State,
             pending,
             upgrade,
-            routerAvailable,
-            plan.RequiresCurrentRouter,
+            routerStatus.UpdateAvailable,
+            routerRequired,
             updating
         );
         bool checking = applying?.Checking == true;
@@ -365,7 +369,7 @@ public partial class Shell
             && stable
             && !pending
             && (paused || policy.Profiles.Count > 0)
-            && !(paused && routerAvailable && plan.RequiresCurrentRouter);
+            && !(paused && routerRequired);
         Pause.Content = s.State == "DIRECT" ? Tr("Resume VPNs") : Tr("Pause VPNs");
         Unlock.IsEnabled = !idle && !busy && File.Exists(Path.Combine(Machine.Root, "Guard.exe"));
     }

@@ -1,6 +1,122 @@
 #include "RouterRuntime.hpp"
 #include "RouterUpgrade.hpp"
 
+static bool checkLanFilter(const LanSubnet &subnet, UINT64 luid, bool v6, bool mapped)
+{
+    constexpr int start = 317;
+    int expectedId = start;
+    bool valid = true;
+    int next = subnet.permit(start, [&](int id, const GUID &layer, DWORD flags, bool allow,
+                                        initializer_list<Cond> conditions) {
+        bool reauthorize = expectedId == start + 1;
+        auto matches = [&](const GUID &field, auto test, FWP_MATCH_TYPE match = FWP_MATCH_EQUAL) {
+            return any_of(conditions.begin(), conditions.end(), [&](const Cond &c) {
+                return IsEqualGUID(c.fieldKey, field) && c.matchType == match && test(c.conditionValue);
+            });
+        };
+        auto privateProfile = [](const auto &v) { return v.type == FWP_UINT32 && v.uint32 == 2; };
+        auto sameAdapter = [&](const auto &v) {
+            return v.type == FWP_UINT64 && v.uint64 && *v.uint64 == luid;
+        };
+        auto sameSubnet = [&](const auto &v) {
+            if (!v6)
+                return v.type == FWP_V4_ADDR_MASK && v.v4AddrMask && v.v4AddrMask->addr == 0xc0a81800 &&
+                       v.v4AddrMask->mask == 0xfffff800;
+            const UINT8 network[16] = {0xfd, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xd8};
+            const UINT8 mappedNetwork[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 168, 24, 0};
+            return v.type == FWP_V6_ADDR_MASK && v.v6AddrMask &&
+                   v.v6AddrMask->prefixLength == (mapped ? 117 : 61) &&
+                   memcmp(v.v6AddrMask->addr, mapped ? mappedNetwork : network, sizeof(network)) == 0;
+        };
+        const auto &expected = v6 ? FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6 : FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4;
+        // Outbound reauthorization has a next-hop interface instead of an arrival interface.
+        bool direction =
+            reauthorize
+                ? conditions.size() == 9 && matches(FWPM_CONDITION_IP_NEXTHOP_INTERFACE, sameAdapter) &&
+                      matches(FWPM_CONDITION_IP_ARRIVAL_INTERFACE,
+                              [](const auto &v) { return v.type == FWP_EMPTY; }) &&
+                      matches(
+                          FWPM_CONDITION_FLAGS,
+                          [](const auto &v) {
+                              return v.type == FWP_UINT32 && v.uint32 == FWP_CONDITION_FLAG_IS_REAUTHORIZE;
+                          },
+                          FWP_MATCH_FLAGS_ALL_SET)
+                : conditions.size() == 7 && matches(FWPM_CONDITION_IP_ARRIVAL_INTERFACE, sameAdapter);
+        valid = valid && id == expectedId && IsEqualGUID(layer, expected) && flags == 0 && allow &&
+                direction &&
+                matches(FWPM_CONDITION_IP_PROTOCOL,
+                        [](const auto &v) { return v.type == FWP_UINT8 && v.uint8 == IPPROTO_TCP; }) &&
+                matches(FWPM_CONDITION_CURRENT_PROFILE_ID, privateProfile) &&
+                matches(FWPM_CONDITION_ORIGINAL_PROFILE_ID, privateProfile) &&
+                matches(FWPM_CONDITION_IP_LOCAL_INTERFACE, sameAdapter) &&
+                matches(FWPM_CONDITION_IP_REMOTE_ADDRESS, sameSubnet) &&
+                matches(FWPM_CONDITION_IP_LOCAL_ADDRESS, sameSubnet);
+        ++expectedId;
+    });
+    return expectedId == start + 2 && next == expectedId && valid;
+}
+
+static bool checkLanPermit(bool v6)
+{
+    MIB_IF_ROW2 adapter{};
+    adapter.InterfaceLuid.Value = 0x1234567800000000ULL;
+    adapter.Type = v6 ? IF_TYPE_IEEE80211 : IF_TYPE_ETHERNET_CSMACD;
+    adapter.InterfaceAndOperStatusFlags.HardwareInterface = true;
+    adapter.OperStatus = IfOperStatusUp;
+    MIB_UNICASTIPADDRESS_ROW row{};
+    row.InterfaceLuid = adapter.InterfaceLuid;
+    row.DadState = IpDadStatePreferred;
+    row.ValidLifetime = row.PreferredLifetime = 3600;
+    row.Address.si_family = v6 ? AF_INET6 : AF_INET;
+    row.OnLinkPrefixLength = v6 ? 61 : 21;
+    const UINT8 ip6[16] = {0xfd, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xdf, 1, 2, 3, 4, 5, 6, 7, 8};
+    if (v6)
+        memcpy(&row.Address.Ipv6.sin6_addr, ip6, sizeof(ip6));
+    else
+        row.Address.Ipv4.sin_addr.S_un.S_addr = _byteswap_ulong(0xc0a81f2f); // 192.168.31.47
+
+    vector<LanSubnet> permits;
+    appendLanSubnets(permits, row, adapter);
+    if (permits.size() != (v6 ? 1u : 2u) ||
+        !checkLanFilter(permits.front(), adapter.InterfaceLuid.Value, v6, false))
+        return false;
+    // A dual-stack listener can receive IPv4 traffic at the IPv6 ALE layer.
+    if (!v6 && !checkLanFilter(permits.back(), adapter.InterfaceLuid.Value, true, true))
+        return false;
+
+    auto rejected = [](const auto &address, const auto &link) {
+        vector<LanSubnet> result;
+        appendLanSubnets(result, address, link);
+        return result.empty();
+    };
+    for (int prefix : {0, v6 ? 128 : 32, v6 ? 129 : 33, 255})
+    {
+        auto invalid = row;
+        invalid.OnLinkPrefixLength = static_cast<UINT8>(prefix);
+        if (!rejected(invalid, adapter))
+            return false;
+    }
+    auto invalid = row;
+    invalid.Address.si_family = AF_UNSPEC;
+    if (!rejected(invalid, adapter))
+        return false;
+    invalid = row;
+    invalid.DadState = IpDadStateTentative;
+    if (!rejected(invalid, adapter))
+        return false;
+    auto other = adapter;
+    other.OperStatus = IfOperStatusDown;
+    if (!rejected(row, other))
+        return false;
+    other = adapter;
+    other.InterfaceAndOperStatusFlags.HardwareInterface = false;
+    if (!rejected(row, other))
+        return false;
+    other = adapter;
+    other.Type = IF_TYPE_PPP;
+    return rejected(row, other);
+}
+
 static bool checkDecisionRecords()
 {
     TrafficLog log;
@@ -107,7 +223,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
             block.action.type = FWP_ACTION_PERMIT;
             if (persistentBlock(block, layers[0]))
                 return 1;
-            if (!checkDecisionRecords())
+            if (!checkLanPermit(false) || !checkLanPermit(true) || !checkDecisionRecords())
                 return 1;
             TrafficLog log;
             auto feed = [&](string_view text) { return log.observe(text, 1000); };
@@ -223,6 +339,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
                     Tx t(e.h);
                     ensureLayer(e.h);
                     policy(e.h, true);
+                    addLanFilters(e.h, lanSubnets());
                 } // No commit, no change to traffic.
                 Service live(true);
                 return 0;

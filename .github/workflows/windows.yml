@@ -142,12 +142,10 @@ jobs:
             echo
             echo "### What's new in Happy $VERSION"
             echo
-            echo "- App rules now match Windows executable names and paths regardless of capitalization."
-            echo "- Subscription refreshes preserve your last five routing backups. Large rule updates can use Windows approval."
-            echo "- Logs show the recorded route alongside the saved rule prediction. Hover over a subscription error for more context."
-            echo "- Snow falls from December 22 through January 12. You can turn it off in Settings during that period."
+            echo "- Devices on the same subnet can now reach TCP servers on your PC over Ethernet or Wi-Fi when Windows marks the network as **Private** and Windows Firewall allows the connection."
+            echo "- To preview a site on your phone, start your development server with network access enabled and open the PC's network address and port on your phone. No per-port setup in Happy is needed."
             echo
-            echo "**Upgrading while connected?** Choose **Update router** in the banner or **Logs** if offered. This enables the new matching and logging features. Connections may pause briefly. Review any pending edits before choosing **Apply changes**."
+            echo "**Upgrading while connected?** Choose **Update router** in the banner or in **Logs** to enable local server access. Connections may pause briefly. Using **Logs** keeps pending edits unapplied."
             echo
             echo "All Windows accounts on this PC can read and edit the same routes, VPN credentials and rules. If upgrading from separate account settings, run Setup from the account that owns your active configuration."
             echo

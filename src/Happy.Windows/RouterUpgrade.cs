@@ -115,8 +115,6 @@ static partial class Machine
         string sid = Path.Combine(Private, "logs.sid");
         var before = State();
         bool paused = before.State == "DIRECT";
-        bool Pending() =>
-            NeedsRouterUpdate() || (HasObserver() && !ScopedRouterReady(userDefaults: true));
         bool Stable()
         {
             var now = State();
@@ -126,7 +124,7 @@ static partial class Machine
         }
         try
         {
-            if (!Stable() || !Pending() || !StoredRevisionMatches(before.Rev))
+            if (!Stable() || !RouterUpdateAvailable || !StoredRevisionMatches(before.Rev))
                 return Unchanged;
             var config = ObserverConfig(before.Rev);
             File.Copy(Path.Combine(Engine.Here, "Guard.exe"), helper);
@@ -154,7 +152,7 @@ static partial class Machine
             files.Stage(sid, Encoding.ASCII.GetBytes(requester));
             files.Stage(Config, config);
             files.Stage(ReadyFile, Encoding.ASCII.GetBytes(Engine.Hash));
-            if (!UpgradeControl(helper, "upgrade-check") || !Stable() || !Pending())
+            if (!UpgradeControl(helper, "upgrade-check") || !Stable() || !RouterUpdateAvailable)
                 return Unchanged;
             files.Begin(Root, before.Rev, paused, hasSwitch, hasWorker);
             return files.Activate(

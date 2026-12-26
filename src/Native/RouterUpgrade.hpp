@@ -66,6 +66,11 @@ static void upgradeService(wstring_view command)
     {
         if (state.dwCurrentState != SERVICE_RUNNING)
             throw DWORD(ERROR_SERVICE_NOT_ACTIVE);
+        // Validate the new condition types before interrupting a working
+        // router. Use separate keys and abort even on a successful preflight.
+        auto subnets = lanSubnets();
+        Tx preflight(engine.h);
+        addLanFilters(engine.h, subnets, 1000000);
         return;
     }
     if (command == L"upgrade-start")

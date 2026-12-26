@@ -11,6 +11,10 @@ internal static class ReleaseNotes
     // Keep older entries bundled so a skipped release is readable offline.
     internal static readonly ReleaseNote[] History =
     [
+        new(
+            new Version(1, 3, 1),
+            "Devices on the same private subnet can now reach TCP servers on this PC when Windows Firewall allows it. If you’re already connected, choose Update router in Logs."
+        ),
         new(new Version(1, 3, 0), "Happy New Year!"),
         new(
             new Version(1, 2, 1),
