@@ -10,7 +10,7 @@ internal enum UpdateMode
     Install,
 }
 
-internal static class AppUpdates
+internal static partial class AppUpdates
 {
     static readonly Uri Repository = new("https://api.github.com/repos/guideblade/happy/");
     const string Releases = "https://github.com/guideblade/happy/releases/";
@@ -58,7 +58,7 @@ internal static class AppUpdates
         }
     }
 
-    // Only the automatic transfer in this same check may share its API result.
+    // Only the automatic transfer in this same check may share its verified result.
     // Keep the proof separate from the release saved by the UI or compared at launch.
     internal sealed class DownloadProof(AppRelease release, bool early, long started)
     {
@@ -81,13 +81,7 @@ internal static class AppUpdates
     {
         long started = Stopwatch.GetTimestamp();
         bool early = false;
-        var (release, retry) = await Check(
-                Current,
-                GetMetadata,
-                token,
-                redirect: GitHubDownload.Redirect,
-                earlyUpdates: () => early = Machine.EarlyUpdatesEnabled()
-            )
+        var (release, retry) = await Discover(token, () => early = Machine.EarlyUpdatesEnabled())
             .ConfigureAwait(false);
         return (
             release,
@@ -114,50 +108,12 @@ internal static class AppUpdates
         }
     }
 
-    // The public link can rule out an update. It cannot supply an installer,
-    // establish a tag's ancestry, or prove when a release became eligible.
-    static async Task<bool> AlreadyCurrent(
-        Version current,
-        Func<Uri, CancellationToken, Task<Uri>> redirect,
-        CancellationToken token
-    )
-    {
-        const string prefix = Releases + "tag/";
-        try
-        {
-            token.ThrowIfCancellationRequested();
-            var location = await redirect(new Uri(Releases + "latest"), token)
-                .ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            string target = location.OriginalString;
-            return location.IsAbsoluteUri
-                && target.StartsWith(prefix, StringComparison.Ordinal)
-                && StableVersion(target[prefix.Length..]) <= current;
-        }
-        catch (Exception ex)
-            when (ex
-                    is HttpRequestException
-                        or IOException
-                        or InvalidDataException
-                        or UriFormatException
-                || ex is OperationCanceledException && !token.IsCancellationRequested
-            )
-        {
-            // Preserve the original API failure and its retry time.
-            token.ThrowIfCancellationRequested();
-            return false;
-        }
-    }
-
-    // GitHub ignores target_commitish for existing tags. Verify the actual Git
-    // objects. A rate-limited HTML listing cannot establish either ancestry or age.
-    internal static async Task<(AppRelease? Release, DateTimeOffset? RetryAt)> Check(
+    // Slow path when the redirect or the current main/tag advertisement is unavailable,
+    // or main advanced. This evidence alone cannot authorize an unsigned installer.
+    internal static async Task<AppRelease?> ReadApi(
         Version current,
         Func<Uri, CancellationToken, Task<byte[]>> get,
-        CancellationToken token,
-        DateTimeOffset? now = null,
-        Func<Uri, CancellationToken, Task<Uri>>? redirect = null,
-        Func<bool>? earlyUpdates = null
+        CancellationToken token
     )
     {
         async Task<JsonElement> Read(string path)
@@ -175,26 +131,13 @@ internal static class AppUpdates
             return (obj.GetProperty("type").GetString() ?? "", Sha(obj));
         }
 
-        byte[] latest;
         try
         {
-            latest = await get(new Uri(Repository, "releases/latest"), token).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex)
-            when (redirect != null
-                && ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests
-            )
-        {
-            if (await AlreadyCurrent(current, redirect, token).ConfigureAwait(false))
-                return (null, null);
-            throw;
-        }
-
-        try
-        {
+            var latest = await get(new Uri(Repository, "releases/latest"), token)
+                .ConfigureAwait(false);
             var release = Parse(latest, current);
             if (release == null)
-                return (null, null);
+                return null;
 
             string name = "v" + release.Version;
             var tag = await Reference("tags/" + name).ConfigureAwait(false);
@@ -234,21 +177,7 @@ internal static class AppUpdates
                 )
                     throw new InvalidDataException();
             }
-            // The editor only receives releases it can offer now. A retry
-            // time can move a scheduled check forward without caching the offer.
-            var eligible = release with
-            {
-                Commit = commit,
-                TagObject = tag.Sha,
-                // Another session can revoke early updates while GitHub responds.
-                AvailableAt =
-                    urgent || earlyUpdates?.Invoke() == true
-                        ? release.Published
-                        : release.AvailableAt,
-            };
-            return eligible.IsAvailable(now ?? DateTimeOffset.UtcNow)
-                ? (eligible, null)
-                : (null, eligible.AvailableAt);
+            return release with { Commit = commit, TagObject = tag.Sha, Urgent = urgent };
         }
         catch (Exception ex)
             when (ex
@@ -263,9 +192,9 @@ internal static class AppUpdates
         }
     }
 
-    static string Sha(JsonElement value)
+    static string Sha(JsonElement value, string field = "sha")
     {
-        string? sha = value.GetProperty("sha").GetString();
+        string? sha = value.GetProperty(field).GetString();
         if (sha is not { Length: 40 } || !sha.All(char.IsAsciiHexDigit))
             throw new InvalidDataException();
         return sha;
@@ -276,13 +205,7 @@ internal static class AppUpdates
     internal static async Task Revalidate(AppRelease expected, CancellationToken token)
     {
         // Explicit downloads and all launches require a new proof, even during a cooldown.
-        var (current, _) = await Check(
-                Current,
-                GetMetadata,
-                token,
-                earlyUpdates: Machine.EarlyUpdatesEnabled
-            )
-            .ConfigureAwait(false);
+        var (current, _) = await Discover(token, Machine.EarlyUpdatesEnabled).ConfigureAwait(false);
         EnsureCurrent(expected, current, DateTimeOffset.UtcNow);
     }
 
@@ -323,7 +246,11 @@ internal static class AppUpdates
     internal static AppRelease? Parse(byte[] json, Version current)
     {
         using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
+        return Parse(doc.RootElement, current);
+    }
+
+    static AppRelease? Parse(JsonElement root, Version current)
+    {
         if (root.GetProperty("draft").GetBoolean() || root.GetProperty("prerelease").GetBoolean())
             throw new InvalidDataException();
         var version = StableVersion(root.GetProperty("tag_name").GetString());
@@ -372,6 +299,7 @@ internal sealed record AppRelease(Version Version, long Size, string Hash)
     internal DateTimeOffset? AvailableAt { get; init; }
     internal string? Commit { get; init; }
     internal string? TagObject { get; init; }
+    internal bool Urgent { get; init; }
 
     internal bool IsAvailable(DateTimeOffset now) => AvailableAt is { } start && now >= start;
 
@@ -442,6 +370,7 @@ internal sealed record AppRelease(Version Version, long Size, string Hash)
                 when (!token.IsCancellationRequested
                     && ex
                         is HttpIOException
+                            or GitHubDownload.TemporaryFailure
                             or HttpRequestException { StatusCode: null }
                             or OperationCanceledException
                             or EndOfStreamException

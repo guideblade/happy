@@ -8,9 +8,13 @@ namespace Happy.Desktop;
 public partial class Shell
 {
     const string UpdateRateLimit = "GitHub rate limit. Retry at {0}.";
+    const string UpdateCheckFailed = "Couldn’t check for updates. Try again later.";
+    const string UpdateVerificationFailed = "Couldn’t verify this release. Try again later.";
+    const string UpdateDownloadFailed = "Couldn’t download the update. Try again later.";
     const string OccupiedSessions = "Exit Happy in Windows sessions {0} before installing.";
     string blockingSessions = "";
     bool handoffPending;
+    bool retriedMissingRelease;
 
     enum InstallOutcome
     {
@@ -230,6 +234,9 @@ public partial class Shell
 
     void CheckUpdatesNow(object sender, RoutedEventArgs e) => _ = FetchAppUpdate(check: true);
 
+    void OpenLatestRelease(object sender, RoutedEventArgs e) =>
+        ShowWebLink(this, new Uri("https://github.com/guideblade/happy/releases/latest"));
+
     void SidebarUpdateClicked(object sender, RoutedEventArgs e)
     {
         ShowPage(SettingsTab);
@@ -268,6 +275,7 @@ public partial class Shell
 
     void AcceptAppUpdate(AppRelease? release, DateTimeOffset? retryAt)
     {
+        retriedMissingRelease = false;
         appRelease = release;
         updateReady = false;
         var now = DateTimeOffset.UtcNow;
@@ -354,19 +362,30 @@ public partial class Shell
         {
             UpdateFailed(limit);
         }
+        catch (System.Net.Http.HttpRequestException ex)
+            when (check && !downloading && ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            // GitHub can expose the new tag briefly before the signing job finishes.
+            // Recheck once sooner, then use the normal hourly failure interval.
+            UpdateFailed(
+                UpdateVerificationFailed,
+                retriedMissingRelease ? null : DateTimeOffset.UtcNow.AddMinutes(5)
+            );
+            retriedMissingRelease = true;
+        }
         catch (UpdateTransferException) when (downloading)
         {
             // Keep the offer until its original expiry. A manual retry still
             // revalidates the release and never inherits the one-check proof.
-            updateError = "Couldn’t download the update. Try again later.";
+            updateError = UpdateDownloadFailed;
             nextUpdateCheck = DateTimeOffset.UtcNow.AddHours(1);
         }
         catch (Exception ex)
         {
             UpdateFailed(
-                ex is InvalidDataException ? "Couldn’t verify this release. Try again later."
-                : downloading ? "Couldn’t download the update. Try again later."
-                : "Couldn’t check for updates. Try again later."
+                ex is InvalidDataException ? UpdateVerificationFailed
+                : downloading ? UpdateDownloadFailed
+                : UpdateCheckFailed
             );
         }
         finally
@@ -524,11 +543,7 @@ public partial class Shell
         }
         catch (Exception)
         {
-            UpdateFailed(
-                verified
-                    ? "Couldn’t start the installer."
-                    : "Couldn’t verify this release. Try again later."
-            );
+            UpdateFailed(verified ? "Couldn’t start the installer." : UpdateVerificationFailed);
         }
         finally
         {
@@ -549,6 +564,15 @@ public partial class Shell
         EarlyUpdatesToggle.IsEnabled = !working;
         bool offer = updateAvailable && (updateReady || RecentUpdateCheck(now));
         bool showCheck = !offer && !(working && updateAvailable);
+        bool manualDownload =
+            !working
+            && !offer
+            && updateError
+                is UpdateRateLimit
+                    or UpdateCheckFailed
+                    or UpdateVerificationFailed
+                    or UpdateDownloadFailed;
+        LatestReleaseButton.Visibility = manualDownload ? Visibility.Visible : Visibility.Collapsed;
         CheckUpdateButton.Visibility = showCheck ? Visibility.Visible : Visibility.Collapsed;
         CheckUpdateButton.IsEnabled = showCheck && !working;
         UpdateIndicator.Visibility = updateAvailable ? Visibility.Visible : Visibility.Collapsed;

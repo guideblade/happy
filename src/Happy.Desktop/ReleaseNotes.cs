@@ -12,6 +12,11 @@ internal static class ReleaseNotes
     internal static readonly ReleaseNote[] History =
     [
         new(
+            new Version(1, 3, 2),
+            "Happy can now download and manage Zapret for Direct connections. Turn it on in Connection.",
+            "Happy checks for updates without using GitHub’s API in most cases. If a check fails, you can open the official download page from Settings."
+        ),
+        new(
             new Version(1, 3, 1),
             "Devices on the same private subnet can now reach TCP servers on this PC when Windows Firewall allows it. If you’re already connected, choose Update router in Logs."
         ),

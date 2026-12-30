@@ -32,6 +32,7 @@ func (r *Router) ObserveHappy(factory log.Factory, findProcess bool, inbounds []
 			}
 			r.happy = &decisionSink{queue: make(chan decision, 512)}
 			go r.happy.write(r.ctx, os.Stderr)
+			go monitorZapret(r.ctx)
 			return
 		}
 	}

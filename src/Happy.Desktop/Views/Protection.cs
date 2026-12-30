@@ -245,6 +245,8 @@ public partial class Shell
             }
         }
         Diagnostics(running);
+        if (SecurityPage.IsVisible)
+            RefreshZapret();
         Hint.Text =
             recent?.Missing > 0
                 ? Tr(

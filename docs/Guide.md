@@ -19,13 +19,15 @@ In **Settings → Updates**, select **Check now** or choose a schedule for this 
 
 Happy checks that the latest stable release points to a commit on `main`. **Check now** shows **Happy is up to date** until an update is ready to download. Available updates follow your chosen update mode. Installing an update changes the version for everyone on this PC.
 
-If GitHub limits requests, Happy can use the public releases page to confirm that the latest version is the same as yours or older. A newer version still requires verification through GitHub’s API. If the limit prevents verification, Settings shows the local retry time. Happy checks again then in automatic modes. In **Manual only**, select **Check now** at that time.
+Starting with 1.3.2, Happy checks the public release link first. If there's a new version, Happy verifies its signed release details and compares the tag and branch with GitHub. Most checks work even when GitHub's API limits requests. If a fallback check hits the limit, Settings shows the local retry time. Automatic modes retry then. You can always select **Check now** to try the public route again.
+
+If a check fails, **Download from GitHub** lets you open or copy the official release link. To update manually, compare the SHA-256 of the Windows x64 installer with the release notes, save your edits and exit Happy from the tray in each Windows session. Your VPN can stay connected. Run the installer over the existing copy. If the checksum differs, stop.
 
 The clock opens **Update history**. The circular arrows run **Check now**. When a check finds an update, **Download update** replaces the arrows for one hour. After that, check again to download the latest release. A verified download keeps **Install and restart** available. If a download is interrupted, Happy retries once with a fresh file. You can also choose **Download update** again. Happy verifies the completed file before offering to install it.
 
 Use **Download update** above **Home** to jump to Settings and start the download. Once the installer is ready, that button reads **Update**. Selecting it starts installation and restarts the editor.
 
-**Download automatically** prepares the installer and waits for you to choose **Install and restart**. **Download and install** also installs when the editor is idle in the tray or when you exit. The editor returns to the tray after a background update. If you chose Exit, it stays closed. A major upgrade such as 1.x to 2.x always requires you to select both download and install. Happy checks the release again and verifies the installer against the SHA-256 published by GitHub before launching it. If GitHub cannot confirm the release, even a downloaded installer waits for a successful check. The installer is unsigned.
+**Download automatically** prepares the installer and waits for you to choose **Install and restart**. **Download and install** also installs when the editor is idle in the tray or when you exit. The editor returns to the tray after a background update. If you chose Exit, it stays closed. A major upgrade such as 1.x to 2.x always requires you to select both download and install. Happy checks the release again and verifies the installer against the SHA-256 in the signed release details before launching it. If GitHub cannot confirm the release, even a downloaded installer waits for a successful check. The installer itself has no Windows publisher signature.
 
 Only the desktop app restarts during an update. The running VPN service, active routes and lockdown stay in place. For a manual update, finish any open edits and choose **Exit Happy** in the tray in every Windows session. Starting with 1.3.0, you can also press **Ctrl+Shift+Q** in the editor and confirm. Closing the window normally leaves Happy in the tray. Setup waits for editors to exit and leaves a busy editor open. A replacement installer with the same version number requires a manual update.
 
@@ -86,9 +88,19 @@ The switch in the top right controls the entire PC. Turning it on enables lockdo
 
 **Connection → Pause VPNs** keeps lockdown enabled. Direct rules and Direct defaults continue to work. VPN routes stay blocked until you choose **Resume VPNs**. With no VPN profiles there is nothing to pause. If the router itself is down, even Direct rules can be unavailable. Use the independent Emergency Unlock shortcut if needed.
 
+### Use Zapret for Direct connections
+
+On **Connection**, turn on **Use Zapret for Direct connections** and approve the Windows administrator prompt. The switch is off by default and applies to all Windows accounts. Happy downloads and verifies its own copy of Zapret and uses the WinDivert driver while routing is on. If Happy is already connected with an older router, choose **Logs → Update router**. This keeps your active routing rules in place. Reopen the site or app to make a new connection.
+
+Zapret can help with access to supported sites and services, including YouTube and Discord. It can try another setting for a host after detecting repeated failures. Results depend on the network. **Direct connections still expose your public IP address.** VPN and Block rules keep their usual behavior. Zapret can stay active while VPNs are paused. If the helper cannot run or all reserved ports are busy, Direct connections continue normally.
+
+Happy checks for a matching, verified Zapret package when it installs or upgrades the router. If a download fails, use **Update Zapret** or **Try again** on Connection. Turn off the switch to stop using Zapret. Choose **Remove Zapret** to delete Happy’s copy. Other installations and shared driver services are left alone.
+
 ### Reach a local server from another device
 
-While the Happy router is running, devices on the same IPv4 or IPv6 subnet can connect to TCP servers on this PC over a physical Ethernet or Wi-Fi adapter with the Windows **Private** network profile. Windows Firewall still decides which apps and ports accept connections. Outbound rules, UDP and forwarding stay unchanged.
+To reach a local device such as an SSH server or NAS when your default route is a VPN, add an **IP / CIDR** rule for its address, select **Direct** and apply the change. For example, `192.168.1.50/32` selects one device. Happy applies your normal routing rules to private IPv4 and unique local IPv6 subnets on physical Ethernet and Wi-Fi adapters. If you upgraded while connected, choose **Logs → Update router** first.
+
+While the Happy router is running, devices on the same IPv4 or IPv6 subnet can connect to TCP servers on this PC over a physical Ethernet or Wi-Fi adapter with the Windows **Private** network profile. Windows Firewall still decides which apps and ports accept connections. This inbound exception covers TCP only.
 
 If you updated Happy while connected, choose **Update router** in the banner. With pending edits, use **Logs → Update router** to keep those edits pending. Connections may pause briefly.
 

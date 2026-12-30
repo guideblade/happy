@@ -92,6 +92,8 @@ internal static partial class Tests
         RunSuite("Protected router upgrade", TestRouterUpgrade);
         RunSuite("Editor startup", TestEditorStartup);
         RunSuite("Application updates", TestAppUpdates);
+        RunSuite("Zapret package", ZapretPackageTests.Run);
+        RunSuite("Zapret configuration", TestZapret);
         RunSuite("Release history", TestReleaseNotes);
         RunSuite("Subscription revisions", TestSubscriptionRevisions);
         RunSuite("User backups", TestUserBackups);

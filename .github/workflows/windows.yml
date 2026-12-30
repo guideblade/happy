@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  UPDATE_SPKI: MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbEVZ9s3ftl/9wZB+XTmHxxEU0QFrv6uEV/1zcnqIFij2323Z1wB7rSkyAzNC65WtiU5AMs5H7Iy2XrPUl23Vnw==
+
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
@@ -68,26 +71,33 @@ jobs:
 
   release:
     name: Create GitHub release
+    environment: happy-updates
     if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request' && !github.event.deleted
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      publish: ${{ steps.intent.outputs.publish }}
+      urgent: ${{ steps.intent.outputs.urgent }}
+      size: ${{ steps.intent.outputs.size }}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      SHA256: ${{ needs.build.outputs.sha256 }}
+      BUILT: ${{ needs.build.outputs.commit }}
+      TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Happy-windows-x64
           path: installer
       - name: Verify installer and release intent for the existing tag
+        id: intent
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.build.outputs.version }}
-          SHA256: ${{ needs.build.outputs.sha256 }}
           GUARD_SHA256: ${{ needs.build.outputs.guard_sha256 }}
           SWITCH_SHA256: ${{ needs.build.outputs.switch_sha256 }}
-          BUILT: ${{ needs.build.outputs.commit }}
-          TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$VERSION" ]]
@@ -96,23 +106,16 @@ jobs:
           file="Happy-Setup-$VERSION-x64.exe"
           cd installer
           printf '%s  %s\n' "$SHA256" "$file" | sha256sum --check --strict
+          size=$(stat -c %s "$file")
+          (( size > 0 && size <= 256 * 1024 * 1024 ))
           [[ "$BUILT" =~ ^[a-f0-9]{40}$ && "$TAG_OBJECT" =~ ^[a-f0-9]{40}$ ]]
           [[ "$GITHUB_SHA" == "$BUILT" || "$GITHUB_SHA" == "$TAG_OBJECT" ]]
           repo="repos/$GITHUB_REPOSITORY"
           ref="$repo/git/ref/tags/$GITHUB_REF_NAME"
           # Pin the annotation itself as well as its commit. Retagging the same
           # commit with a different message must not change a running job's intent.
-          check_source() {
-            local main
-            main=$(gh api "$repo/git/ref/heads/main" | jq -er '.object | select(.type == "commit") | .sha')
-            [[ "$main" =~ ^[a-f0-9]{40}$ ]]
-            gh api "$repo/compare/$BUILT...$main?per_page=1" | jq -e --arg built "$BUILT" '
-              .base_commit.sha == $built and .merge_base_commit.sha == $built
-              and (.status == "identical" or .status == "ahead")' > /dev/null
-            [[ "$(gh api "$ref" --jq '.object.sha')" == "$TAG_OBJECT" ]]
-          }
-
-          flags=(--draft)
+          publish=false
+          urgent=false
           replace=""
           kind=$(gh api "$ref" | jq -er --arg tag "$TAG_OBJECT" '.object | select(.sha == $tag) | .type')
           if [[ "$kind" == commit ]]; then
@@ -129,12 +132,16 @@ jobs:
           fi
           if [[ "$GITHUB_EVENT_NAME" == push && "$kind" == tag ]]; then
             if [[ "$message" == "Publish Happy $VERSION" || "$message" == "Publish Happy $VERSION urgent" ]]; then
-              flags=()
+              publish=true
+              if [[ "$message" == "Publish Happy $VERSION urgent" ]]; then urgent=true; fi
             elif [[ "$message" == "Replace Happy $VERSION "* ]]; then
               replace=${message##* }
               [[ "$replace" =~ ^[a-f0-9]{64}$ && "$message" == "Replace Happy $VERSION $replace" ]]
+              publish=true
             fi
           fi
+          printf 'publish=%s\nurgent=%s\nreplace=%s\nsize=%s\n' \
+            "$publish" "$urgent" "$replace" "$size" >> "$GITHUB_OUTPUT"
           {
             echo "Happy routes Windows apps, domains and IP ranges through the VPNs you choose."
             echo
@@ -142,16 +149,8 @@ jobs:
             echo
             echo "### What's new in Happy $VERSION"
             echo
-            echo "- Devices on the same subnet can now reach TCP servers on your PC over Ethernet or Wi-Fi when Windows marks the network as **Private** and Windows Firewall allows the connection."
-            echo "- To preview a site on your phone, start your development server with network access enabled and open the PC's network address and port on your phone. No per-port setup in Happy is needed."
-            echo
-            echo "**Upgrading while connected?** Choose **Update router** in the banner or in **Logs** to enable local server access. Connections may pause briefly. Using **Logs** keeps pending edits unapplied."
-            echo
-            echo "All Windows accounts on this PC can read and edit the same routes, VPN credentials and rules. If upgrading from separate account settings, run Setup from the account that owns your active configuration."
-            echo
-            echo "On first launch, choose **Add route** and import a subscription or single server. Happy starts disconnected."
-            echo
-            echo "For a manual update, exit Happy from the tray in every Windows session. In 1.3.0 and later you can also press **Ctrl+Shift+Q**. Your VPN can stay connected. The installer is unsigned."
+            echo "- Happy can now download and manage Zapret for Direct connections. Turn it on in Connection."
+            echo "- Happy checks for updates without using GitHub’s API in most cases. If a check fails, you can open the official download page from Settings."
             echo
             echo "SHA-256 for $file"
             echo
@@ -168,6 +167,40 @@ jobs:
             echo
             echo "[Guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/Guide.md) · [Third-party sources and notices]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/ThirdParty.md)"
           } > "$RUNNER_TEMP/notes.md"
+      - name: Check the signing key before publishing
+        if: steps.intent.outputs.publish == 'true'
+        env:
+          HAPPY_UPDATE_KEY: ${{ secrets.HAPPY_UPDATE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == guideblade/happy ]]
+          actual=$(printf %s "$HAPPY_UPDATE_KEY" | base64 -d |
+            openssl pkey -inform DER -pubout -outform DER | base64 -w0)
+          [[ "$actual" == "$UPDATE_SPKI" ]] || { echo 'Unexpected update signing key.' >&2; exit 1; }
+      - name: Create the release or replace the reviewed installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ steps.intent.outputs.publish }}
+          REPLACE_SHA: ${{ steps.intent.outputs.replace }}
+          SIZE: ${{ steps.intent.outputs.size }}
+        run: |
+          set -euo pipefail
+          cd installer
+          file="Happy-Setup-$VERSION-x64.exe"
+          repo="repos/$GITHUB_REPOSITORY"
+          ref="$repo/git/ref/tags/$GITHUB_REF_NAME"
+          check_source() {
+            local main
+            main=$(gh api "$repo/git/ref/heads/main" | jq -er '.object | select(.type == "commit") | .sha')
+            [[ "$main" =~ ^[a-f0-9]{40}$ ]]
+            gh api "$repo/compare/$BUILT...$main?per_page=1" | jq -e --arg built "$BUILT" '
+              .base_commit.sha == $built and .merge_base_commit.sha == $built
+              and (.status == "identical" or .status == "ahead")' > /dev/null
+            [[ "$(gh api "$ref" --jq '.object.sha')" == "$TAG_OBJECT" ]]
+          }
+          flags=(--draft)
+          if [[ "$PUBLISH" == true ]]; then flags=(); fi
+          replace="$REPLACE_SHA"
           if [[ -z "$replace" ]]; then
             check_source
             gh release create "$GITHUB_REF_NAME" "$file" --repo "$GITHUB_REPOSITORY" \
@@ -179,16 +212,22 @@ jobs:
           # available until GitHub confirms the new upload and its digest.
           releases="repos/$GITHUB_REPOSITORY/releases"
           current="$releases/tags/$GITHUB_REF_NAME"
-          old=$(gh api "$current" | jq -er --arg name "$file" --arg sha "sha256:$replace" '
-            select(.immutable != true and .draft == false and .prerelease == false and (.assets | length) == 1)
-            | .assets[0] | select(.name == $name and .digest == $sha) | .id')
+          existing=$(gh api "$current")
+          old=$(jq -er --arg name "$file" --arg sha "sha256:$replace" '
+            select(.immutable != true and .draft == false and .prerelease == false)
+            | [.assets[] | select(.name != "Happy-update.json")] | select(length == 1)
+            | .[0] | select(.name == $name and .digest == $sha) | .id' <<< "$existing")
+          manifest=$(jq -r '.assets[] | select(.name == "Happy-update.json") | .id' <<< "$existing")
           pending="$file.$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           cp "$file" "$pending"
           check_source
           gh release upload "$GITHUB_REF_NAME" "$pending" --repo "$GITHUB_REPOSITORY"
-          new=$(gh api "$current" | jq -er --arg name "$pending" --arg sha "sha256:${SHA256,,}" '
-            .assets[] | select(.name == $name and .digest == $sha) | .id')
+          new=$(gh api "$current" | jq -er --arg name "$pending" --arg sha "sha256:${SHA256,,}" \
+            --argjson size "$SIZE" '
+            .assets[] | select(.name == $name and .digest == $sha and .size == $size and .state == "uploaded") | .id')
           check_source
+          # Retire the previous tag's proof before changing the download.
+          if [[ -n "$manifest" ]]; then gh api --silent -X DELETE "$releases/assets/$manifest"; fi
           rename_asset() {
             gh api --silent -X PATCH "$releases/assets/$1" -f name="$2"
           }
@@ -200,3 +239,69 @@ jobs:
           check_source
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
           gh api --silent -X DELETE "$releases/assets/$old"
+
+  # Retry this job alone if metadata publication is interrupted. No checkout
+  # or build artifacts run in the signing job.
+  sign:
+    name: Sign published update details
+    environment: happy-updates
+    needs: [build, release]
+    if: needs.release.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Verify the public release and publish its signed manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAPPY_UPDATE_KEY: ${{ secrets.HAPPY_UPDATE_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          BUILT: ${{ needs.build.outputs.commit }}
+          TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
+          SIZE: ${{ needs.release.outputs.size }}
+          URGENT: ${{ needs.release.outputs.urgent }}
+        run: |
+          set -euo pipefail
+          key=$HAPPY_UPDATE_KEY
+          unset HAPPY_UPDATE_KEY
+          [[ "$GITHUB_REPOSITORY" == guideblade/happy && "$GITHUB_REF_NAME" == "v$VERSION" ]]
+          [[ "$URGENT" == true || "$URGENT" == false ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          file="Happy-Setup-$VERSION-x64.exe"
+          main=$(gh api "$repo/git/ref/heads/main" | jq -er '.object | select(.type == "commit") | .sha')
+          [[ "$main" =~ ^[a-f0-9]{40}$ ]]
+          gh api "$repo/compare/$BUILT...$main?per_page=1" | jq -e --arg built "$BUILT" '
+            .base_commit.sha == $built and .merge_base_commit.sha == $built and .behind_by == 0
+            and (.status == "identical" or .status == "ahead")' > /dev/null
+          check_tag() {
+            [[ "$(gh api "$repo/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.sha')" == "$TAG_OBJECT" ]]
+          }
+          check_tag
+          # Bind the proof to the published installer, excluding the manifest
+          # itself. GitHub sets the publication and asset times on upload.
+          gh api "$repo/releases/tags/$GITHUB_REF_NAME" | jq -cej \
+            --arg name "$file" --arg tag "$GITHUB_REF_NAME" --arg sha "sha256:${SHA256,,}" \
+            --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$file" \
+            --arg main "$main" --arg commit "$BUILT" --arg tagObject "$TAG_OBJECT" \
+            --argjson urgent "$URGENT" --argjson size "$SIZE" '
+              select(.draft == false and .prerelease == false and .tag_name == $tag)
+              | .assets |= map(select(.name == $name))
+              | select((.assets | length) == 1)
+              | select(.assets[0] | .state == "uploaded" and .digest == $sha
+                  and .size == $size and .browser_download_url == $url)
+              | select([.published_at, .assets[0].created_at, .assets[0].updated_at]
+                  | all(fromdateiso8601 > 0))
+              | {schema:"guideblade/happy/v1", $main, $commit, $tagObject, $urgent,
+                  release:{tag_name, draft, prerelease, published_at,
+                    assets:[.assets[] | {name, digest, state, created_at, updated_at, size, browser_download_url}]}}
+            ' > payload
+          openssl dgst -sha256 -keyform DER -sign <(printf %s "$key" | base64 -d) -out signature payload
+          unset key
+          openssl dgst -sha256 -keyform DER -verify <(printf %s "$UPDATE_SPKI" | base64 -d) \
+            -signature signature payload
+          jq -nc --arg payload "$(base64 -w0 payload)" --arg signature "$(base64 -w0 signature)" \
+            '{$payload, $signature}' > Happy-update.json
+          check_tag
+          gh release upload "$GITHUB_REF_NAME" Happy-update.json --repo "$GITHUB_REPOSITORY" --clobber

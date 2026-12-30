@@ -328,6 +328,8 @@ public partial class Shell : Window
         }
         if (tab == SettingsTab)
             RefreshStartup();
+        if (tab == SecurityTab)
+            RefreshZapret();
     }
 
     void Page(object sender, RoutedEventArgs e) => ShowPage((Button)sender);

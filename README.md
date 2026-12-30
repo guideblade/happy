@@ -12,7 +12,7 @@ A Windows desktop app for routing different apps, domains and IP ranges through 
 
 **Use Happy on a PC where you trust every Windows user.** All accounts can read VPN credentials and edit the same routes and rules. When upgrading from separate account settings, run Setup from the account that owns the active configuration. [Sharing and recovery](docs/Guide.md#local-data-and-recovery)
 
-1. Download [Happy Setup for Windows x64](https://github.com/guideblade/happy/releases/latest) and run `Happy-Setup-1.3.1-x64.exe`.
+1. Download [Happy Setup for Windows x64](https://github.com/guideblade/happy/releases/latest) and run `Happy-Setup-1.3.2-x64.exe`.
 2. Start Happy. On **Home**, choose **Add route** for a VPN. To use rules without a VPN, choose **Routing rules → Global → Default → Direct**. Direct uses your regular internet connection and exposes your public IP address.
 
 **Settings → Updates** checks GitHub at startup and daily. Happy offers verified stable updates from `main`. Automatic downloads and installation are optional. Your VPN stays connected during editor updates. If you updated while connected, choose **Update router** in the banner or **Logs** to enable [local server access](docs/Guide.md#reach-a-local-server-from-another-device). The router restart briefly interrupts connections. [Installation and recovery](docs/Guide.md#install-update-or-remove-happy)

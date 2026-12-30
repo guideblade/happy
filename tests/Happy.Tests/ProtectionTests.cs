@@ -20,22 +20,34 @@ internal static partial class Tests
                 ),
             "each compatible published build has an unambiguous pair of Windows components"
         );
+        Expect(
+            Machine.CanReuseRouter((false, true))
+                && !Machine.CanReuseRouter((true, true))
+                && !Machine.CanReuseRouter((true, false))
+                && !Machine.CanReuseRouter(default),
+            "a new connection must provision the LAN-aware Guard even when scoped edits still work"
+        );
         var published130 = builds.Single(b => b.Version == "1.3.0");
+        var published131 = builds.Single(b => b.Version == "1.3.1");
         foreach (
             var guard in new[]
             {
+                Machine.LocalObserver131,
                 Machine.LocalObserverDualStack,
                 Machine.LocalObserverLan,
                 Machine.LocalObserver130,
                 published130.Guard,
+                published131.Guard,
             }
         )
         {
+            // An editor-only release can reproduce a previous Guard byte for byte.
+            bool updateAvailable = guard != Native.Hash;
             Expect(
-                Machine.RouterSupport(guard, true, true) == (true, true)
-                    && Machine.RouterSupport(guard, true, false) == (true, true)
+                Machine.RouterSupport(guard, true, true) == (updateAvailable, true)
+                    && Machine.RouterSupport(guard, true, false) == (updateAvailable, true)
                     && Machine.RouterSupport(guard, false, true) == (true, false),
-                "compatible Guards offer an update without losing account defaults on a current engine"
+                "compatible Guards retain account defaults and only differing binaries need an update"
             );
         }
         Expect(

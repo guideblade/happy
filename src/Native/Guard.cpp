@@ -1,6 +1,73 @@
 #include "RouterRuntime.hpp"
 #include "RouterUpgrade.hpp"
 
+static bool checkRouteChanges()
+{
+    // Exercise the same ownership and retry logic without changing the host.
+    LanRoutes routes;
+    SOCKADDR_INET gateways[2]{};
+    gateways[0].si_family = AF_INET;
+    auto wanted = lanRoutes({{42, false, 24, {192, 168, 1}}});
+    int adds = 0, removes = 0;
+    bool missing = false;
+    auto sync = [&](UINT64 id) {
+        routes.reconcile(
+            id, wanted, gateways, [&](auto *) { return missing ? ERROR_NOT_FOUND : NO_ERROR; },
+            [&](auto *) {
+                ++removes;
+                return NO_ERROR;
+            },
+            [&](auto *) { return ++adds == 1 ? ERROR_OBJECT_ALREADY_EXISTS : NO_ERROR; });
+    };
+    sync(77);
+    bool ok = adds == 2 && routes.owned.size() == 1;
+    sync(77);
+    ok = ok && adds == 3 && removes == 0 && routes.owned.size() == 2;
+    missing = true;
+    sync(77);
+    missing = false;
+    ok = ok && adds == 5 && removes == 0;
+    sync(88);
+    ok = ok && adds == 7 && removes == 2;
+    wanted.clear();
+    sync(0);
+    ok = ok && removes == 4 && routes.owned.empty();
+    routes.owned.clear(); // Never pass a test row to IP Helper, even on failure.
+    return ok;
+}
+
+static bool checkLanRoutes()
+{
+    LanSubnet home{42, false, 24, {192, 168, 1}};
+    LanSubnet alias{43, false, 24, {192, 168, 1}};
+    LanSubnet wide{42, false, 21, {172, 31, 24}};
+    LanSubnet ula{42, true, 61, {0xfd, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xd8}};
+    auto routes = lanRoutes({home, alias, wide, ula, {42, false, 8, {10}}});
+    auto has = [&](LanPrefix p) { return binary_search(routes.begin(), routes.end(), p); };
+    if (routes.size() != 8 || !has({false, 25, {192, 168, 1, 0}}) || !has({false, 25, {192, 168, 1, 128}}) ||
+        !has({false, 22, {172, 31, 28}}) ||
+        !has({true, 62, {0xfd, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xdc}}) || !has({false, 9, {10, 128}}))
+        return false;
+    if (!lanRoutes({{42, false, 7, {10}},
+                    {42, false, 11, {172, 16}},
+                    {42, false, 15, {192, 168}},
+                    {42, false, 24, {172, 32}},
+                    {42, false, 24, {203, 0, 113}},
+                    {42, false, 16, {169, 254}},
+                    {42, true, 64, {0xfe, 0x80}},
+                    {42, true, 120, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 168, 1}}})
+             .empty())
+        return false;
+    SOCKADDR_INET gateway{};
+    gateway.si_family = AF_INET;
+    gateway.Ipv4.sin_addr.S_un.S_addr = _byteswap_ulong(0xac1de302);
+    auto row = lanRow({false, 25, {192, 168, 1}}, 77, gateway);
+    return row.InterfaceLuid.Value == 77 && row.DestinationPrefix.PrefixLength == 25 &&
+           row.DestinationPrefix.Prefix.si_family == AF_INET &&
+           row.DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr == _byteswap_ulong(0xc0a80100) &&
+           row.NextHop.Ipv4.sin_addr.S_un.S_addr == gateway.Ipv4.sin_addr.S_un.S_addr;
+}
+
 static bool checkLanFilter(const LanSubnet &subnet, UINT64 luid, bool v6, bool mapped)
 {
     constexpr int start = 317;
@@ -223,7 +290,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
             block.action.type = FWP_ACTION_PERMIT;
             if (persistentBlock(block, layers[0]))
                 return 1;
-            if (!checkLanPermit(false) || !checkLanPermit(true) || !checkDecisionRecords())
+            if (!checkRouteChanges() || !checkLanRoutes() || !checkLanPermit(false) ||
+                !checkLanPermit(true) || !checkDecisionRecords())
                 return 1;
             TrafficLog log;
             auto feed = [&](string_view text) { return log.observe(text, 1000); };

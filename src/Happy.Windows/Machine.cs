@@ -41,7 +41,11 @@ static partial class Machine
         bool compatible = observer || guard is PreviousGuard or ReplacementGuard;
         bool supportsDefaults =
             current
-            || guard is LocalObserver130 or LocalObserverLan or LocalObserverDualStack
+            || guard
+                is LocalObserver130
+                    or LocalObserverLan
+                    or LocalObserverDualStack
+                    or LocalObserver131
             || PublishedRouters.Any(build => build.Guard == guard && build.AccountDefaults);
         return (
             compatible && !(currentEngine && current),
@@ -56,10 +60,16 @@ static partial class Machine
         try
         {
             using var guard = File.OpenRead(Guard);
-            return RouterSupport(
+            string engine = File.Exists(ReadyFile) ? File.ReadAllText(ReadyFile) : "";
+            var result = RouterSupport(
                 Convert.ToHexString(SHA256.HashData(guard)),
-                File.Exists(ReadyFile) && File.ReadAllText(ReadyFile) == Engine.Hash,
+                engine == Engine.Hash || engine == RouterVersion.BeforeZapret,
                 userDefaults
+            );
+            return (
+                result.UpdateAvailable
+                    || (engine == RouterVersion.BeforeZapret && result.ScopedReady),
+                result.ScopedReady
             );
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -178,6 +188,13 @@ static partial class Machine
     internal static readonly PublishedRouter[] PublishedRouters =
     [
         new(
+            "1.3.1",
+            "46B4AE6CAB9A112A9183BFBFF00416158BD739722C3EB783C35918814743A3D9",
+            "C59C1C7290604DBEFF617221AF3F50533AAAE4F4722B1A7831DF11A5C45D7000",
+            "0B57621F1F3EAF6FFA49FD1044DE75486E876CF061489B11CA855B89F8870AAB",
+            AccountDefaults: true
+        ),
+        new(
             "1.3.0",
             "542C950CEA501D2A66B814644A51A0B9AD6AFDD5F1BA8C401407EC633D1F0524",
             "ABCAFDF2813CD7B4143DB159A30E8E9B154CC3427247DE4BD56167D0DF82ED07",
@@ -192,6 +209,8 @@ static partial class Machine
             AccountDefaults: false
         ),
     ];
+    internal const string LocalObserver131 =
+        "027B8215B908E8019387A6395892C28DB6ED1143686D5B333EB2D1F606F015CD";
     internal const string LocalObserverDualStack =
         "D72134FBCD2EA9213D1D11FC0805D751513D1D1283FF1CA50915FBDA42E062D7";
     internal const string LocalObserverLan =
@@ -213,6 +232,7 @@ static partial class Machine
     static readonly string[] ObserverHashes =
     [
         .. PublishedRouters.Select(build => build.Guard),
+        LocalObserver131,
         LocalObserverDualStack,
         LocalObserverLan,
         LocalObserver130,
@@ -361,6 +381,11 @@ static partial class Machine
             _ => false,
         };
 
+    // Scoped rule edits can use an older observer, but a new connection
+    // needs the current Guard to capture on-link destinations.
+    internal static bool CanReuseRouter((bool UpdateAvailable, bool ScopedReady) status) =>
+        status.ScopedReady && !status.UpdateAvailable;
+
     internal enum PowerApproval
     {
         Access,
@@ -393,7 +418,7 @@ static partial class Machine
             {
                 if (!ControlsEnabled())
                     return PowerApproval.Access;
-                if (action == "on" && !RouterStatus(userDefaults: true).ScopedReady)
+                if (action == "on" && !CanReuseRouter(RouterStatus(userDefaults: true)))
                     return PowerApproval.RouterUpdate;
                 return null;
             });
@@ -749,9 +774,15 @@ static partial class Machine
     {
         var path = Path.Combine(Private, Engine.CoreName);
         if (scoped)
-            Engine.Verify(path, Engine.Hash);
+            Engine.Verify(path, Engine.Hash, RouterVersion.BeforeZapret);
         else
-            Engine.Verify(path, Engine.Hash, RouterVersion.PreviousHash, Engine.LegacyHash);
+            Engine.Verify(
+                path,
+                Engine.Hash,
+                RouterVersion.BeforeZapret,
+                RouterVersion.PreviousHash,
+                Engine.LegacyHash
+            );
     }
 
     static bool StoredRevisionMatches(string previous, bool scoped = false)
@@ -960,25 +991,26 @@ static partial class Machine
             return 0;
         }
         if (
-            action
-            is not (
-                "install"
-                or "repair"
-                or "trial"
-                or "keep"
-                or "apply"
-                or "rescue"
-                or "pause"
-                or "resume"
-                or "clear-cache"
-                or "dns-update"
-                or "router-update"
-                or "controls"
-                or "revoke"
-                or "on"
-                or "rule-controls"
-                or "revoke-rules"
-            )
+            !ZapretAction(action)
+            && action
+                is not (
+                    "install"
+                    or "repair"
+                    or "trial"
+                    or "keep"
+                    or "apply"
+                    or "rescue"
+                    or "pause"
+                    or "resume"
+                    or "clear-cache"
+                    or "dns-update"
+                    or "router-update"
+                    or "controls"
+                    or "revoke"
+                    or "on"
+                    or "rule-controls"
+                    or "revoke-rules"
+                )
         )
             return 87;
         if (action == "rescue")
@@ -992,6 +1024,8 @@ static partial class Machine
         catch (AbandonedMutexException) { }
         try
         {
+            if (ZapretAction(action))
+                return ChangeZapret(action);
             int recovery = RecoverRouterUpgrade();
             if (recovery != 0)
                 return recovery == Restored ? 7211 : recovery;
@@ -1002,7 +1036,10 @@ static partial class Machine
                 using var account = WindowsIdentity.GetCurrent();
                 if (account.User == null || account.User.Value != requester)
                     return 5;
-                return UpgradeRouter(requester);
+                var result = UpgradeRouter(requester);
+                if (result == 0)
+                    RefreshZapretPackage();
+                return result;
             }
             if (!ApplyReview.Required(action))
                 return Change(action);
@@ -1064,6 +1101,8 @@ static partial class Machine
         Copy(Xray.FileName, Private, Xray.Hash);
         Copy("Guard.exe", Root, Native.Hash);
         int result = RunGuard("install");
+        if (result == 0)
+            RefreshZapretPackage();
         if (result == 0 && RulesEnabled)
             foreach (var pair in RuleHashes.Files)
                 Copy(pair.Key, Private, pair.Value);
@@ -1251,6 +1290,8 @@ static partial class Machine
             }
             using var proc = Process.Start(start)!;
             await proc.WaitForExitAsync();
+            if (ZapretAction(action) && proc.ExitCode != 0)
+                throw new IOException($"Zapret setup failed (0x{proc.ExitCode:X8}).");
             if (action is EarlyUpdatesOn or EarlyUpdatesOff && proc.ExitCode != 0)
                 throw new IOException($"Could not save update settings (0x{proc.ExitCode:X8}).");
             if (proc.ExitCode == 7211)
@@ -1303,7 +1344,7 @@ static partial class Machine
         }
         catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
         {
-            if (action is EarlyUpdatesOn or EarlyUpdatesOff)
+            if (action is EarlyUpdatesOn or EarlyUpdatesOff || ZapretAction(action))
                 throw new OperationCanceledException("Administrator prompt cancelled.", e);
             throw new Exception("Administrator prompt cancelled.");
         }

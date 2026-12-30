@@ -26,7 +26,15 @@ An interrupted installer transfer can restart once with a fresh temporary file. 
 
 Starting with 1.3.0, the initiating editor and Setup share a unique pair of events. Setup reserves the machine-wide editor update and signals readiness. The editor checks for new work, activation and changes in update eligibility before it approves this attempt and exits normally. Setup requires both approval and process exit. Closing the editor after a cancelled attempt cannot authorize installation. Older editors still use their original exit protocol. The running router is independent of this handoff.
 
+## Optional Zapret for Direct traffic
+
+The editor requests a fixed machine action with Windows approval. Under the configuration lock, Happy verifies the pinned archive and upstream Lua file, extracts a fixed set of files into a private staging folder and verifies their hashes before switching versions. A protected marker records the enabled version. The system router independently checks the same file set before launching the helper in a child job that closes on router exit. The editor reads a short-lived status report from that router.
+
+Only eligible public connections routed Direct by Happy can bind to the router’s reserved TCP and UDP ports. WinDivert filters on both these local ports and supported remote ports. Zapret uses fixed profiles with per-host failure detection. If the helper fails or the reservation fills up, the existing Direct path remains available. The optional helper cannot select a route or override a block.
+
 ## Local server access
+
+For outbound traffic, Windows prefers on-link routes over the tunnel defaults. Guard mirrors each physical RFC 1918 and IPv6 ULA subnet as two more specific prefixes through the live tunnel gateway. This sends new connections through normal DNS guards and account, app and destination rules. The router binds Direct sockets to a physical adapter. Guard reconciles its own routes on adapter changes and removes them on shutdown. A failed route addition leaves physical outbound lockdown in place.
 
 While the router runs, Guard adds dynamic soft permits at the IPv4 and IPv6 WFP receive/accept layers for inbound TCP from an on-link subnet of an active physical Ethernet or Wi-Fi adapter. The connection must arrive on that adapter under the Windows Private profile. Windows Firewall can still block the listener. The exception leaves outbound lockdown, UDP and forwarding rules unchanged.
 

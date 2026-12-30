@@ -266,6 +266,7 @@ internal static partial class Tests
     static void TestAppUpdates()
     {
         TestUpdateLimits();
+        TestGitHubDownload();
         TestEditorReservation();
         TestInstallExit();
         UpdateTransferTests.Run();
@@ -350,6 +351,7 @@ internal static partial class Tests
                 "install requires separate opt-in"
             );
         }
+        TestUpdateManifest(current, Metadata);
         var verified = TestUpdateEligibility(current, Metadata);
 
         var folder = Directory.CreateTempSubdirectory("Happy-updates-");
@@ -464,8 +466,6 @@ internal static partial class Tests
         const string main = "git/ref/heads/main";
         const string tag = "git/ref/tags/v1.3.0";
         const string api = "https://api.github.com/repos/guideblade/happy/";
-        const string web = "https://github.com/guideblade/happy/releases/";
-        const string installed = web + "tag/v1.2.3";
         string commit = new('a', 40),
             head = new('b', 40),
             annotation = new('c', 40);
@@ -572,11 +572,6 @@ internal static partial class Tests
                     );
                 return Task.FromResult(JsonSerializer.SerializeToUtf8Bytes(json));
             }
-            static Task<Uri> Redirect(Uri uri, CancellationToken token) =>
-                throw new NotSupportedException(
-                    "A successful releases/latest lookup must not redirect."
-                );
-
             bool ReadEarlyUpdates()
             {
                 // InvalidOperationException is treated as bad release metadata.
@@ -587,12 +582,9 @@ internal static partial class Tests
                     );
                 return earlyUpdates;
             }
-            var result = AppUpdates
-                .Check(current, Get, cancel.Token, now, Redirect, ReadEarlyUpdates)
-                .GetAwaiter()
-                .GetResult();
+            var result = AppUpdates.ReadApi(current, Get, cancel.Token).GetAwaiter().GetResult();
             Expect(responses.Count == 0, "complete main-branch verification even while hidden");
-            return result;
+            return AppUpdates.Offer(result!, ReadEarlyUpdates, now);
         }
 
         AppRelease Check(
@@ -621,11 +613,11 @@ internal static partial class Tests
             );
         }
         var unchanged = AppUpdates
-            .Check(current, AlreadyCurrent, default, due)
+            .ReadApi(current, AlreadyCurrent, default)
             .GetAwaiter()
             .GetResult();
         Expect(
-            currentCalls == 1 && unchanged is (null, null),
+            currentCalls == 1 && unchanged == null,
             "no release or deadline when already current"
         );
 
@@ -762,115 +754,6 @@ internal static partial class Tests
                 failure.StatusCode == HttpStatusCode.TooManyRequests,
                 "preserve verification errors"
             );
-        }
-
-        void Denied(
-            HttpStatusCode status,
-            string? location,
-            bool upToDate = false,
-            bool allowRedirect = true
-        )
-        {
-            using var cancel = new CancellationTokenSource();
-            var original = new HttpRequestException("API unavailable", null, status);
-            var calls = new List<string>();
-            Task<byte[]> Get(Uri uri, CancellationToken token)
-            {
-                calls.Add(uri.AbsoluteUri);
-                Expect(token == cancel.Token, "API cancellation token");
-                return Task.FromException<byte[]>(original);
-            }
-            Task<Uri> Redirect(Uri uri, CancellationToken token)
-            {
-                calls.Add(uri.AbsoluteUri);
-                Expect(token == cancel.Token, "redirect cancellation token");
-                return location == null
-                    ? Task.FromException<Uri>(new HttpRequestException("Web unavailable"))
-                    : Task.FromResult(new Uri(location, UriKind.RelativeOrAbsolute));
-            }
-            var check = allowRedirect
-                ? AppUpdates.Check(current, Get, cancel.Token, redirect: Redirect)
-                : AppUpdates.Check(current, Get, cancel.Token);
-            if (upToDate)
-                Expect(
-                    check.GetAwaiter().GetResult() is (null, null),
-                    "already current at " + location
-                );
-            else
-                Expect(
-                    ReferenceEquals(
-                        original,
-                        Fails<HttpRequestException>(
-                            () => check.GetAwaiter().GetResult(),
-                            "unverified update " + location
-                        )
-                    ),
-                    "preserve the original API error for " + location
-                );
-            bool fallback =
-                allowRedirect
-                && status is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests;
-            Expect(
-                calls.SequenceEqual(fallback ? [api + latest, web + "latest"] : [api + latest]),
-                "only the first API request and at most one redirect lookup for " + location
-            );
-        }
-        // Both status codes enter the same redirect validator. Cover its
-        // boundaries once while exercising success and failure for each status.
-        Denied(HttpStatusCode.Forbidden, installed, upToDate: true);
-        Denied(HttpStatusCode.TooManyRequests, web + "tag/v1.1.99", upToDate: true);
-        Denied(HttpStatusCode.Forbidden, web + "tag/v1.2.4");
-        Denied(HttpStatusCode.TooManyRequests, web + "tag/v1.10.0");
-        Denied(HttpStatusCode.Forbidden, null);
-        Denied(HttpStatusCode.TooManyRequests, installed, allowRedirect: false);
-        Denied(HttpStatusCode.InternalServerError, installed);
-        foreach (
-            string location in new[]
-            {
-                "http://github.com/guideblade/happy/releases/tag/v1.2.3",
-                "https://github.com.example/guideblade/happy/releases/tag/v1.2.3",
-                "https://user@github.com/guideblade/happy/releases/tag/v1.2.3",
-                "https://github.com:8443/guideblade/happy/releases/tag/v1.2.3",
-                "https://github.com/other/happy/releases/tag/v1.2.3",
-                "https://github.com/guideblade/other/releases/tag/v1.2.3",
-                "/guideblade/happy/releases/tag/v1.2.3",
-                web + "latest",
-                web + "tag/1.2.3",
-                web + "tag/v1.2",
-                web + "tag/v1.02.3",
-                web + "tag/v1.2.2.0",
-                web + "tag/v1.2.2-rc.1",
-                installed + "/",
-                installed + "?query",
-                installed + "#fragment",
-            }
-        )
-            Denied(HttpStatusCode.Forbidden, location);
-
-        using (var cancel = new CancellationTokenSource())
-        {
-            int gets = 0,
-                redirects = 0;
-            Task<byte[]> Cancel(Uri uri, CancellationToken token)
-            {
-                gets++;
-                cancel.Cancel();
-                return Task.FromCanceled<byte[]>(token);
-            }
-            Task<Uri> Redirect(Uri uri, CancellationToken token)
-            {
-                redirects++;
-                return Task.FromResult(new Uri(installed));
-            }
-            Fails<OperationCanceledException>(
-                () =>
-                    AppUpdates
-                        .Check(current, Cancel, cancel.Token, redirect: Redirect)
-                        .GetAwaiter()
-                        .GetResult(),
-                "cancelled API request"
-            );
-            Expect(gets == 1 && redirects == 0, "cancellation cannot trigger a fallback");
         }
 
         AppUpdates.EnsureCurrent(ordinary, tip, due);

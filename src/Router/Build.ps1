@@ -75,13 +75,14 @@ try {
 '@)
     [IO.File]::WriteAllText((Resolve-Path $path), $code)
     & "$PSScriptRoot/Observe.ps1"
+    & "$PSScriptRoot/Zapret.ps1"
     $tags = 'with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls'
     go test -mod=readonly -buildvcs=false ./adapter/process_key_windows.go ./adapter/process_key_windows_test.go
     if ($LASTEXITCODE) { throw 'Windows process matching tests failed.' }
-    go test -mod=readonly -trimpath -buildvcs=false -tags $tags -run '^TestHappy' ./route
-    if ($LASTEXITCODE) { throw 'Windows decision record tests failed.' }
+    go test -mod=readonly -trimpath -buildvcs=false -tags $tags -run '^TestHappy' ./route ./common/dialer
+    if ($LASTEXITCODE) { throw 'Windows router tests failed.' }
     if ($TestsOnly) { return }
-    go build -mod=readonly -trimpath -buildvcs=false -tags $tags -ldflags '-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=1.14.9-happy.2' -o $out ./cmd/sing-box
+    go build -mod=readonly -trimpath -buildvcs=false -tags $tags -ldflags '-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=1.14.9-happy.3' -o $out ./cmd/sing-box
     if ($LASTEXITCODE) { throw 'Windows router build failed.' }
 } finally {
     Pop-Location

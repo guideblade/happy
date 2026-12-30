@@ -47,21 +47,68 @@ internal static class GitHubDownload
 {
     internal const int MaxBytes = 16 * 1024 * 1024;
 
-    internal static async Task<byte[]> Get(
+    internal static Task<byte[]> Get(
         Uri target,
         CancellationToken token,
-        bool redirects = true
-    )
+        bool redirects = true,
+        int limit = MaxBytes,
+        HttpClient? transport = null
+    ) =>
+        RetryOnce(
+            async () =>
+            {
+                using var buffer = new MemoryStream();
+                await CopyTo(target, buffer, limit, token, redirects, transport: transport)
+                    .ConfigureAwait(false);
+                return buffer.ToArray();
+            },
+            token
+        );
+
+    // Only retry reads that can be restarted from scratch. The installer manages
+    // its own temporary files and must never append a retry to a partial file.
+    static async Task<T> RetryOnce<T>(Func<Task<T>> read, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         try
         {
-            return await Read(target, token, redirects).ConfigureAwait(false);
+            return await read().ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or HttpRequestException { StatusCode: null })
+        catch (Exception ex)
+            when (ex
+                    is TemporaryFailure
+                        or IOException
+                        or HttpRequestException
+                        {
+                            StatusCode: null,
+                            HttpRequestError: HttpRequestError.ConnectionError
+                                or HttpRequestError.NameResolutionError
+                                or HttpRequestError.ResponseEnded,
+                        }
+            )
         {
             await Task.Delay(400, token).ConfigureAwait(false);
-            return await Read(target, token, redirects).ConfigureAwait(false);
+            return await read().ConfigureAwait(false);
         }
+    }
+
+    internal sealed class TemporaryFailure(HttpStatusCode status)
+        : HttpRequestException($"GitHub returned HTTP {(int)status}.", null, status);
+
+    static void CheckStatus(Uri target, HttpResponseMessage response)
+    {
+        if (
+            target.IdnHost == "api.github.com"
+            && GitHubRateLimitException.FromResponse(response, DateTimeOffset.UtcNow)
+                is { } limitError
+        )
+            throw limitError;
+        if (
+            (int)response.StatusCode is 408 or 500 or 502 or 503 or 504
+            && !response.Headers.Contains("Retry-After")
+        )
+            throw new TemporaryFailure(response.StatusCode);
+        response.EnsureSuccessStatusCode();
     }
 
     static readonly HttpClient client = new(
@@ -77,13 +124,18 @@ internal static class GitHubDownload
     };
 
     // Read one Location header only. The caller validates its exact owner, repo and tag.
-    internal static async Task<Uri> Redirect(Uri target, CancellationToken token)
+    internal static Task<Uri> Redirect(Uri target, CancellationToken token) =>
+        RetryOnce(() => ReadLocation(target, token), token);
+
+    static async Task<Uri> ReadLocation(Uri target, CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, target);
         request.Headers.UserAgent.ParseAdd("Happy");
         using var response = await client
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
             .ConfigureAwait(false);
+        if ((int)response.StatusCode >= 400)
+            CheckStatus(target, response);
         if (
             response.StatusCode
                 is not (
@@ -99,20 +151,14 @@ internal static class GitHubDownload
         return location;
     }
 
-    static async Task<byte[]> Read(Uri target, CancellationToken token, bool redirects)
-    {
-        using var buffer = new MemoryStream();
-        await CopyTo(target, buffer, MaxBytes, token, redirects).ConfigureAwait(false);
-        return buffer.ToArray();
-    }
-
     internal static async Task CopyTo(
         Uri target,
         Stream output,
         long limit,
         CancellationToken token,
         bool redirects = true,
-        IProgress<int>? progress = null
+        IProgress<int>? progress = null,
+        HttpClient? transport = null
     )
     {
         string tooLarge =
@@ -123,21 +169,19 @@ internal static class GitHubDownload
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, target);
             request.Headers.UserAgent.ParseAdd("Happy");
-            using var response = await client
+            using var response = await (transport ?? client)
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
                 .ConfigureAwait(false);
-            if (
-                (int)response.StatusCode is 301 or 302 or 303 or 307 or 308
-                && response.Headers.Location is Uri location
-            )
+            if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308)
             {
-                target = new Uri(target, location);
                 if (
                     !redirects
-                    || target.Scheme != "https"
-                    || !target.IsDefaultPort
-                    || target.UserInfo != ""
-                    || target.IdnHost
+                    || response.Headers.Location is not Uri location
+                    || !Uri.TryCreate(target, location, out var next)
+                    || next.Scheme != "https"
+                    || !next.IsDefaultPort
+                    || next.UserInfo != ""
+                    || next.IdnHost
                         is not (
                             "github.com"
                             or "raw.githubusercontent.com"
@@ -146,19 +190,16 @@ internal static class GitHubDownload
                             or "github-releases.githubusercontent.com"
                         )
                 )
-                    throw new Exception("Unexpected download redirect. Nothing was saved.");
+                    throw new InvalidDataException(
+                        "Unexpected download redirect. Nothing was saved."
+                    );
+                target = next;
                 continue;
             }
-            if (
-                target.IdnHost == "api.github.com"
-                && GitHubRateLimitException.FromResponse(response, DateTimeOffset.UtcNow)
-                    is { } limitError
-            )
-                throw limitError;
-            response.EnsureSuccessStatusCode();
+            CheckStatus(target, response);
             long? length = response.Content.Headers.ContentLength;
             if (length > limit)
-                throw new Exception(tooLarge);
+                throw new InvalidDataException(tooLarge);
             if (progress != null && length is > 0)
                 limit = length.Value;
             using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
@@ -181,13 +222,13 @@ internal static class GitHubDownload
                     break;
                 received += count;
                 if (received > limit)
-                    throw new Exception(tooLarge);
+                    throw new InvalidDataException(tooLarge);
                 await output.WriteAsync(chunk.AsMemory(0, count), token).ConfigureAwait(false);
                 if (progress != null && received * 100 / limit > percent)
                     progress.Report(percent = (int)(received * 100 / limit));
             }
             return;
         }
-        throw new Exception("Too many GitHub redirects.");
+        throw new InvalidDataException("Too many GitHub redirects.");
     }
 }

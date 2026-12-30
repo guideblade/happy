@@ -114,6 +114,10 @@ internal static class UpdateTransferTests
             }
         }
         Reject<UpdateTransferException>(s => s.WriteByte(1), 2);
+        Reject<UpdateTransferException>(
+            _ => throw new GitHubDownload.TemporaryFailure(HttpStatusCode.BadGateway),
+            2
+        );
         Reject<InvalidDataException>(s => s.Write(new byte[body.Length]), 1);
         Reject<IOException>(_ => throw new IOException("disk error"), 1);
         Reject<HttpRequestException>(

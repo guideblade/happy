@@ -246,12 +246,14 @@ void clearPolicy()
 }
 
 #include "Lan.hpp"
+#include "LanRoutes.hpp"
 
 struct Tunnel
 {
     HANDLE h;
     UINT64 luid = 0;
     vector<LanSubnet> lan;
+    LanRoutes routes;
     int lanEnd = firstLanFilter;
     ULONGLONG nextLanCheck = 0;
 
@@ -284,6 +286,7 @@ struct Tunnel
             return;
         // The physical adapter or its prefix may change while the TUN stays up.
         auto subnets = id ? lanSubnets() : vector<LanSubnet>{};
+        routes.sync(id, subnets);
         nextLanCheck = now + 2000;
         if (id == luid && lan == subnets)
             return;
