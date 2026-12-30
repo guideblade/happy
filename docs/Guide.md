@@ -3,13 +3,11 @@
 
 ## Install, update or remove Happy
 
-**All Windows users on this PC can read VPN keys and subscription links and edit the same routes and rules.** Only install Happy if you trust everyone who uses the PC.
+**Choose one trusted Windows account to control Happy for this PC.** Sign in locally as that user and launch Setup. A different administrator can supply credentials when Windows asks. Check the account shown by Setup before confirming. Other software running under the chosen account can also change routing for the entire PC.
 
-When upgrading from separate account settings, exit Happy from the tray in each session. **Run Setup from the Windows account that saved the active configuration.** If protection is off, choose the account with the routes you want to keep. Setup asks you to confirm sharing and preserves the old per-account files without merging them. If an automatic update needs this confirmation, run the installer manually.
+When upgrading from 1.3.2, exit Happy in other sessions. Setup needs administrator approval once to install the new service. Review shared settings before importing them. Any local user could have changed the old routes, subscription sources or backups. Import leaves the original files in place. For older per-user installations, run Setup from the account that saved the active configuration.
 
-While protection is active, the saved routing settings must match the running configuration for the first import. If Setup stops, check the Windows account and review pending changes in the previous editor before retrying. Once migration is complete, signing in to another account or reinstalling Happy leaves the shared configuration in place. See [Local data and recovery](#local-data-and-recovery).
-
-Check the SHA-256 against the release notes and run the Windows x64 installer. Windows asks for approval to install Happy in `%ProgramFiles%\Happy` and add Happy and Happy Emergency Unlock to Start for all users. Setup includes Microsoft's .NET 10 Desktop Runtime. On a new PC the Home screen opens empty and disconnected. Windows also asks for approval on updates.
+Check the SHA-256 against the release notes and run the Windows x64 installer. Windows asks for approval to install Happy in `%ProgramFiles%\Happy` and add Happy and Happy Emergency Unlock to Start for all users. Setup includes Microsoft's .NET 10 Desktop Runtime. On a new PC the Home screen opens empty and disconnected.
 
 When upgrading from 1.1, the shared app retires each account’s old desktop files and shortcuts when it runs normally under that account.
 
@@ -35,11 +33,11 @@ After an upgrade, **What’s new?** opens the next time you see the editor. It s
 
 Open **Settings → Updates → Update history** to read the full history offline from version 1.0.1 onward. Use **Previous** and **Next** to browse three releases per page. Each page opens with its newest release expanded. Select a version to read its notes or select the open version to collapse it. Clear **Don’t show again** to bring back popups for future updates.
 
-Before removing Happy, switch off the connection and select **Exit Happy** in the tray. Use **Settings → Apps → Installed apps** in Windows to remove the desktop app. Uninstall keeps encrypted settings and the machine service files. To revoke switch and rule permissions, use **Settings → Windows approval** before uninstalling. Other Windows users may still rely on the service.
+Before removing Happy, switch off the connection and select **Exit Happy** in the tray. Use **Settings → Apps → Installed apps** in Windows to remove the desktop app. Uninstall removes the controller service and its grant. Encrypted settings remain on disk.
 
 ### Local data and recovery
 
-Happy stores the shared configuration in `%ProgramFiles%\Happy Routing`. Windows DPAPI encrypts the files for this PC. Every local user can decrypt and change them.
+Happy stores routes and credentials in `%ProgramFiles%\Happy Controller Routing`. Directory permissions restrict access to the controller, administrators and SYSTEM. Windows DPAPI encrypts the files for this PC. Older shared copies in `%ProgramFiles%\Happy Routing` may still be readable by other users.
 
 - `policy.bin` holds routes, rules, account overrides and subscription credentials.
 - `policy.1.bin` through `policy.5.bin` hold the last five shared edits. The newest backup is `policy.1.bin`.
@@ -90,9 +88,9 @@ The switch in the top right controls the entire PC. Turning it on enables lockdo
 
 ### Use Zapret for Direct connections
 
-On **Connection**, turn on **Use Zapret for Direct connections** and approve the Windows administrator prompt. The switch is off by default and applies to all Windows accounts. Happy downloads and verifies its own copy of Zapret and uses the WinDivert driver while routing is on. If Happy is already connected with an older router, choose **Logs → Update router**. This keeps your active routing rules in place. Reopen the site or app to make a new connection.
+On **Connection**, turn on **Use Zapret for Direct connections** and confirm in Happy. The switch is off by default and applies to all Windows accounts. Happy downloads and verifies its own copy of Zapret and uses the WinDivert driver while routing is on. If Happy is already connected with an older router, choose **Logs → Update router**. This keeps your active routing rules in place. Reopen the site or app to make a new connection.
 
-Zapret can help with access to supported sites and services, including YouTube and Discord. It can try another setting for a host after detecting repeated failures. Results depend on the network. **Direct connections still expose your public IP address.** VPN and Block rules keep their usual behavior. Zapret can stay active while VPNs are paused. If the helper cannot run or all reserved ports are busy, Direct connections continue normally.
+Zapret can help with access to supported sites and services, including YouTube and Discord. For supported HTTPS sites, Happy splits the initial TLS handshake into records on the original Direct connection. WinDivert handles eligible UDP traffic. Results depend on the network. **Direct connections still expose your public IP address.** VPN and Block rules keep their usual behavior. Zapret can stay active while VPNs are paused. If the helper cannot run or all reserved UDP ports are busy, Direct connections continue normally.
 
 Happy checks for a matching, verified Zapret package when it installs or upgrades the router. If a download fails, use **Update Zapret** or **Try again** on Connection. Turn off the switch to stop using Zapret. Choose **Remove Zapret** to delete Happy’s copy. Other installations and shared driver services are left alone.
 
@@ -120,19 +118,13 @@ The banner and tray show elapsed protection time in hours and minutes. Pausing V
 
 When you reopen Happy, it uses the running service’s start time or the latest stop time to recover elapsed time. Sessions that both start and finish while the app is fully exited may be missing. Keeping Happy in the tray lets it observe each transition.
 
-### Windows approval
+### Routing control
 
-Use **Settings → Approve this account** to authorize the current Windows administrator account once. The on-demand RouteLock Switch service can turn protection on or off, pause and resume with the last approved settings. The service exits after each request. Only one account can be assigned at a time.
+**Settings → Routing control** shows the account that can control Happy. After setup, that user can connect, pause, resume, test a connection, change servers and rules, manage Zapret and install verified in-app updates without another Windows administrator prompt. Manual installation, repair, Emergency Unlock and uninstall may still require administrator approval.
 
-**Settings → Approve rule changes** extends that permission to app, domain, exact host and IP or CIDR rules. Windows asks once during setup, which leaves current routing in place. The saved configuration must match the installed one during setup. With permission enabled, choose **Apply changes** in the top banner after editing rules. New rules can direct traffic through existing routes, Direct or Block. You can also change defaults to approved VPN routes or Block. Applying changed settings that include any Direct default still requires Windows approval. When protection is off, rule edits take effect the next time you turn it on.
+Saving a change leaves the running connection alone. Choose **Apply changes** or reconnect to activate saved settings. Review Direct defaults carefully. Traffic without a matching rule may use your public IP address. Changes affect every Windows session and can interrupt connections.
 
-The rule worker receives only routing data and revision identifiers over a temporary local pipe. It checks each match, limits destinations to approved routes, Direct and Block, and validates both the active and paused versions before replacing the encrypted settings. The worker accepts up to 10,000 rules and 10,000 account defaults in a request up to 2 MiB. Larger valid changes require separate Windows approval. Applying changes briefly interrupts existing connections. If the router cannot report the new revision, the worker attempts to restore the previous settings. The status check does not verify connectivity to every destination.
-
-Other local programs running as the same user can also turn off lockdown and, if authorized, redirect traffic outside a VPN. Choose **Settings → Remove rule access** to keep just the power switch permission. **Remove account access** revokes both. Neither action interrupts the current connection.
-
-Refreshing a subscription or choosing **Use server** saves settings locally. Approval for the old server does not extend to a new one. If you change servers while Happy is off, Windows asks for administrator approval the next time you turn Happy on. If Happy is already connected, this happens when you choose **Apply changes**. Happy explains why before opening the Windows prompt. Choose **Cancel** to keep the edit saved without activating it.
-
-Adding a route, changing cache preferences, provisioning machine components, clearing the cache, running a trial and using Emergency Unlock also require Windows approval. Approve with the same Windows account that runs Happy.
+**Remove account access** revokes control without disconnecting the router. Switch off first if you want normal networking. To restore access, run Setup again from the same account. Keep an administrator account available for Emergency Unlock.
 
 ## Routes and servers
 
@@ -162,7 +154,7 @@ Explicit rules take priority over defaults. If the chosen VPN fails, its traffic
 
 Open **Logs** while connected, then make a new connection in the app you want to check. Existing connections may stay open for a long time. Try restarting the app if nothing appears.
 
-If you updated Happy while connected and **Logs** offers **Update router**, choose it and approve the Windows prompt with the same account. Leave Happy switched on. The router restarts with lockdown in place, so internet access may pause briefly and apps may need to reconnect. The update keeps the active rules and VPN pause state. Pending edits remain pending. During a temporary test, choose **Stay connected** first if you intend to keep protection enabled.
+If you updated Happy while connected and **Logs** offers **Update router**, choose it. Leave Happy switched on. The router restarts with lockdown in place, so internet access may pause briefly and apps may need to reconnect. The update keeps the active rules and VPN pause state. Pending edits remain pending. During a temporary test, choose **Stay connected** first if you intend to keep protection enabled.
 
 Happy tries to restore the previous router if startup or log verification fails. After an interrupted update, use the power switch and approve **Recover router** if offered. Review the recovered state before retrying. Emergency Unlock removes lockdown and recovery leaves it off.
 
@@ -260,7 +252,7 @@ If Happy cannot reach a subscription through the VPN that uses it, choose **Home
 
 For an active VLESS subscription, Happy checks the saved server through the approved gateway using the same HTTPS test as **Ping** when the saved settings disappear from the list or the subscription cannot refresh through its own VPN. A burst of router timeouts can also trigger a check of your default VPN, at most once every 15 minutes. Three failed checks at least 30 seconds apart trigger a warning on the route. Timeouts, refused connections and failed tunnels count. A successful check clears the warning.
 
-Open the server list to review alternatives. If the saved server disappeared, Happy can suggest a replacement with the same name when that name is unique in both lists. Check the server details before choosing **Use server**. Happy never switches servers automatically. [Windows approval](#windows-approval) may be required to activate your choice.
+Open the server list to review alternatives. If the saved server disappeared, Happy can suggest a replacement with the same name when that name is unique in both lists. Check the server details before choosing **Use server**. Happy never switches servers automatically. [Apply the saved changes](#routing-control) to activate your choice.
 
 ## Subscription privacy
 
@@ -280,11 +272,11 @@ The ID is reused on manual and scheduled refreshes for each approved route. To w
 
 Happy checks the account’s destination rules, Global destinations, the account’s app rules and Global apps, in that order. Within each scope, **Exact host** wins over domain suffixes. The longest domain suffix or network prefix wins. Full paths take precedence over executable names. Unmatched traffic uses the account’s default, which normally follows Global. If Windows cannot identify the process account, only Global rules and the Global default apply. Removing a VPN changes every rule that selected it to Block, including account defaults. There is no automatic failover to a different route.
 
-When the top banner offers **Update router**, choose it there or in **Logs**. Confirm the brief interruption and approve the Windows prompt. Happy keeps the active configuration and pause state. If **Apply changes** appears afterward, review the saved edits and apply them separately.
+When the top banner offers **Update router**, choose it there or in **Logs**. Confirm the brief interruption. Happy keeps the active configuration and pause state. If **Apply changes** appears afterward, review the saved edits and apply them separately.
 
 For example, choose a default VPN, route `example.org` through a second route, and use Direct for a single local app. A more specific rule for `private.example.org` can use a third route. These examples are illustrative. New installations contain no routes or exceptions.
 
-When the router is running, use **Apply changes** in the top banner to apply edits. Existing connections are interrupted when the engine restarts. If a second editor changes the shared settings during approval, review the new settings and try again. A valid update with more than 10,000 rules, more than 10,000 account defaults or a request larger than 2 MiB needs Windows approval even with rule access enabled.
+When the router is running, use **Apply changes** in the top banner to apply edits. Existing connections are interrupted when the engine restarts. If a second editor changes the shared settings during approval, review the new settings and try again.
 
 ### Organize rules
 
@@ -352,13 +344,13 @@ If **Stale IPs** rises, fully close and reopen the affected browser to request f
 
 **Connection → Remember temporary addresses across sessions** lets the engine recover hostnames after a restart. It applies the current rules to each new connection. This option is off on new installations. When enabled, it saves a machine-wide mapping between hostnames and synthetic addresses in **Program Files → RouteLock → Private → mappings-v2.db**. The update keeps the old **mappings.db** separate for rollback. System and Windows administrators can read these files. The databases are separate from the encrypted routes and can reveal sites you used. They stay after a trial ends. Normal DNS result storage is disabled. Local route probes do not use the service database.
 
-To stop storing mappings, turn the option off and apply the change if the router is running. To delete both versions of the mappings, use **Clear address cache** while Happy is off and approve Windows elevation. This leaves browser and system DNS caches alone. Saving a preference or clearing the files never starts a trial.
+To stop storing mappings, turn the option off and apply the change if the router is running. To delete both versions of the mappings, use **Clear address cache** while Happy is off and confirm. This leaves browser and system DNS caches alone. Saving a preference or clearing the files never starts a trial.
 
 
 ## First connection
 
 1. From the PC itself, test the default route and locate Emergency Unlock. Disconnect any other full-tunnel VPNs. Avoid remote-only administration.
-2. Switch **ON** for persistent protection. The first activation or a change to VPN settings requires Windows approval. The router installs the lockdown rules before it connects. If the connection fails, traffic can remain blocked until the router recovers or you switch off.
+2. Switch **ON** for persistent protection. The router installs the lockdown rules before it connects. If the connection fails, traffic can remain blocked until the router recovers or you switch off.
 3. If you want a temporary check instead, choose **Connection → Optional 2-minute test** while off. The banner shows the countdown. The test removes temporary filters and returns to ordinary networking after two minutes unless you choose **Stay connected** during the test. Closing the editor leaves the countdown running.
 4. Verify browsing, DNS, IPv6, work sites, Direct exceptions, reboot and recovery with non-sensitive traffic before relying on this setup. A failed VPN route has no automatic fallback to another route or Direct.
 
@@ -367,7 +359,7 @@ To stop storing mappings, turn the option off and apply the change if the router
 - This is experimental software. Filter validation in an aborted transaction and mock route tests do not prove leak prevention on your PC. Test changes with non-sensitive traffic first. The filter is intended for ordinary Windows desktop traffic. It can disrupt LAN devices, virtual machines, WSL, other VPNs and forwarded traffic. Hypervisor traffic, other privileged software and kernel drivers are not covered by a tested isolation guarantee.
 - Use Windows system DNS for domain matching. The router returns synthetic answers to A and AAAA questions and maps connections back to hostnames. Custom encrypted DNS, browser DNS caches, embedded proxies and connections made by IP can skip a hostname rule. Disable custom browser Secure DNS if applicable and restart browsers after policy changes. Set IP rules as well for work systems reached directly by address. Hostnames do not imply matching every IP behind a CDN. Other DNS query types may be rejected.
 - The router can use Cloudflare DNS over HTTPS outside the VPN for direct lookups and VPN endpoint names. The router has both Cloudflare addresses available for connection failures. No Windows DNS setting changes are needed. VLESS sends matched domain names through the chosen route. WireGuard name resolution uses the first DNS IP in the route via that endpoint, or 1.1.1.1 through it if omitted. Restrictive AllowedIPs may make external DNS unreachable. Supply an appropriate internal resolver for private names.
-- All Windows users can read the shared routes, keys, subscription URLs and policy backups. The activated service config is encrypted for the machine in an administrator-only directory. The working engine receives its settings through a pipe. Protect copied links and clipboard history. No personal keys are bundled in the source or installation package.
+- Protect the controller account and any older shared copies of your keys and subscriptions. The activated service config is encrypted for the machine in an administrator-only directory. The working engine receives its settings through a pipe. Protect copied links and clipboard history. No personal keys are bundled in the source or installation package.
 
 ## Engine versions and notices
 

@@ -21,11 +21,14 @@ func TestHappyFinalDirect(t *testing.T) {
 	if happyDialer(ctx, &base, "tcp", dst) != &base {
 		t.Fatal("changed disabled Direct")
 	}
-	p.Activate()
+	p.Activate(func(host string) bool { return host == "www.youtube.com" })
 	defer p.Deactivate()
-	if happyDialer(ctx, &base, "tcp", dst) == &base || base.Control != nil {
-		t.Fatal("missing final Direct hook or mutated shared dialer")
+	if happyDialer(ctx, &base, "tcp", dst) != &base || base.Control != nil {
+		t.Fatal("TCP must never enter the WinDivert range")
 	}
+	m.Network = "udp"
+	m.UDPConnect = true
+	m.Destination = M.ParseSocksaddr("www.youtube.com:443")
 	for _, edit := range []func(*adapter.InboundContext){
 		func(x *adapter.InboundContext) { x.Inbound = "probe" },
 		func(x *adapter.InboundContext) { x.InboundType = "socks" },
@@ -33,22 +36,23 @@ func TestHappyFinalDirect(t *testing.T) {
 		func(x *adapter.InboundContext) { x.Outbound = "VPN" },
 		func(x *adapter.InboundContext) { x.RouteOutbound = "Block" },
 		func(x *adapter.InboundContext) { x.Destination.Port = 22 },
+		func(x *adapter.InboundContext) { x.Destination.Fqdn = "example.com" },
 	} {
 		x := m
 		edit(&x)
-		if happyDialer(adapter.WithContext(ctx, &x), &base, "tcp", dst) != &base {
+		if happyDialer(adapter.WithContext(ctx, &x), &base, "udp", dst) != &base {
 			t.Fatal("intercepted unrelated flow")
 		}
 	}
-	if happyDialer(adapter.ContextWithDNSTransportTag(ctx, "bootstrap"), &base, "tcp", dst) != &base {
+	if happyDialer(adapter.ContextWithDNSTransportTag(ctx, "bootstrap"), &base, "udp", dst) != &base {
 		t.Fatal("intercepted resolver")
 	}
 	for _, ip := range []string{"0.0.0.0", "127.0.0.1", "::1", "fe80::1", "10.0.0.1", "100.65.1.1", "192.168.1.1", "198.19.1.1", "fd00::1", "::ffff:127.0.0.1"} {
-		if happyDialer(ctx, &base, "tcp", M.SocksaddrFrom(netip.MustParseAddr(ip), 443)) != &base {
+		if happyDialer(ctx, &base, "udp", M.SocksaddrFrom(netip.MustParseAddr(ip), 443)) != &base {
 			t.Fatal("intercepted local address", ip)
 		}
 	}
-	m.Network = "udp"
+	m.UDPConnect = false
 	if !HappyDirectUDP(&m) || happyDialer(ctx, &base, "udp", dst) != &base {
 		t.Fatal("mixed UDP sockets are ineligible")
 	}

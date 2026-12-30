@@ -149,8 +149,8 @@ jobs:
             echo
             echo "### What's new in Happy $VERSION"
             echo
-            echo "- Happy can now download and manage Zapret for Direct connections. Turn it on in Connection."
-            echo "- Happy checks for updates without using GitHub’s API in most cases. If a check fails, you can open the official download page from Settings."
+            echo "- Approve one Windows account during setup to manage routing, servers, Zapret and verified updates without repeated administrator prompts."
+            echo "- Fixed Direct connections timing out with Zapret on. Use Update router in Logs to apply the fix."
             echo
             echo "SHA-256 for $file"
             echo

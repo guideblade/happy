@@ -13,7 +13,7 @@ internal static class PolicyStore
     internal const string ChangedMessage = SharedPolicy.ChangedMessage;
     internal static readonly string SharedHome = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-        "Happy Routing"
+        "Happy Controller Routing"
     );
 
     public static Policy Load() => SharedPolicy.Load(SharedHome);
@@ -42,30 +42,72 @@ internal static class PolicyStore
     internal static IDisposable? TryClaimRefresh(string source, bool registered) =>
         SharedPolicy.TryClaimRefresh(SharedHome, source, registered);
 
-    // Only data files inherit Modify. Users cannot replace the directory or executables.
-    internal static void Prepare(string folder)
+    static DirectorySecurity ControllerAcl(SecurityIdentifier controller)
     {
-        if (Directory.Exists(folder))
-            throw new IOException();
-        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        if (!Rule.ValidAccount(controller.Value))
+            throw new ArgumentException("Expected a Windows account.");
         var acl = new DirectorySecurity();
+        acl.SetAccessRuleProtection(true, false);
+        foreach (
+            var role in new[]
+            {
+                WellKnownSidType.LocalSystemSid,
+                WellKnownSidType.BuiltinAdministratorsSid,
+            }
+        )
+            acl.AddAccessRule(
+                new FileSystemAccessRule(
+                    new SecurityIdentifier(role, null),
+                    FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None,
+                    AccessControlType.Allow
+                )
+            );
         acl.AddAccessRule(
             new FileSystemAccessRule(
-                users,
+                controller,
                 FileSystemRights.ReadAndExecute | FileSystemRights.CreateFiles,
                 AccessControlType.Allow
             )
         );
         acl.AddAccessRule(
             new FileSystemAccessRule(
-                users,
+                controller,
                 FileSystemRights.Modify,
                 InheritanceFlags.ObjectInherit,
                 PropagationFlags.InheritOnly,
                 AccessControlType.Allow
             )
         );
+        return acl;
+    }
+
+    internal static void Prepare(string folder, SecurityIdentifier? controller = null)
+    {
+        if (Directory.Exists(folder))
+            throw new IOException();
+        using var user = WindowsIdentity.GetCurrent();
+        var acl = ControllerAcl(controller ?? user.User!);
+        if (controller != null)
+            acl.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
         new DirectoryInfo(folder).Create(acl);
+    }
+
+    internal static bool VerifyRouting(string folder, SecurityIdentifier controller)
+    {
+        var directory = new DirectoryInfo(folder);
+        if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            return false;
+        var acl = directory.GetAccessControl();
+        return acl.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
+            && (
+                owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
+                || owner.IsWellKnown(WellKnownSidType.LocalSystemSid)
+            )
+            && acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access)
+                == ControllerAcl(controller)
+                    .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
     }
 
     // Import only during Setup. Never fall back to a personal policy on login.

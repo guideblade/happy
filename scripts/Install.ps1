@@ -70,7 +70,7 @@ if ($ConfirmExit) {
     if ($editors.Count -gt 1) { throw 'Multiple Happy processes are active. Finish their work first.' }
     if ($editors.Count -eq 1) { Request-EditorExit $editors[0] }
 }
-$options = '/SILENT','/NORESTART','/SP-','/SHAREROUTING=ask'
+$options = '/SILENT','/NORESTART','/SP-','/HAPPYENROLL=ask'
 if ($Launch) { $options += '/HAPPYUPDATE=restart' }
 $process = Start-Process -FilePath $file.FullName -ArgumentList $options -PassThru
 $process.WaitForExit()

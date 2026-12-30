@@ -240,11 +240,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR line, int)
         wstring arg(line);
         if (interactive || arg == L"rescue-ui")
             ru = russianPrompts();
-        if (arg == L"upgrade-unlocked")
+        if (arg == L"upgrade-unlocked" || arg == L"uninstall-check")
         {
             Engine e;
             Service live;
-            if (armed(e.h) || !live.svcHandle || live.state() != SERVICE_STOPPED)
+            if (armed(e.h))
+                return ERROR_INVALID_STATE;
+            if (!live.svcHandle)
+                return arg == L"uninstall-check" ? 0 : ERROR_INVALID_STATE;
+            if (live.state() != SERVICE_STOPPED)
                 return ERROR_INVALID_STATE;
             alignas(QUERY_SERVICE_CONFIGW) BYTE config[8192]{};
             auto cfg = reinterpret_cast<QUERY_SERVICE_CONFIGW *>(config);

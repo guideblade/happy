@@ -11,6 +11,10 @@ public partial class Shell
     const string UpdateCheckFailed = "Couldn’t check for updates. Try again later.";
     const string UpdateVerificationFailed = "Couldn’t verify this release. Try again later.";
     const string UpdateDownloadFailed = "Couldn’t download the update. Try again later.";
+    const string UpdateServiceFailed =
+        "Happy’s update service is unavailable. Run Setup to repair it.";
+    const string UpdateAccessDenied =
+        "Only the Windows account that controls Happy can install updates.";
     const string OccupiedSessions = "Exit Happy in Windows sessions {0} before installing.";
     string blockingSessions = "";
     bool handoffPending;
@@ -129,7 +133,7 @@ public partial class Shell
         if (enabled == earlyUpdates || changingEarlyUpdates)
             return;
         changingEarlyUpdates = true;
-        updateActivity = "Waiting for Windows administrator approval…";
+        updateActivity = "Saving update settings…";
         ShowAppUpdate();
         bool saved = false;
         try
@@ -138,6 +142,10 @@ public partial class Shell
             saved = true;
         }
         catch (OperationCanceledException) { }
+        catch (UnauthorizedAccessException)
+        {
+            Say(Tr(UpdateAccessDenied), true);
+        }
         catch
         {
             Say(Tr("Couldn’t save update settings."), true);
@@ -445,8 +453,8 @@ public partial class Shell
         bool launched = false;
         try
         {
-            // Keep a read-only sharing lock through CreateProcess. A user can
-            // restore the editor or change preferences during the asynchronous hash.
+            // Keep the cache read-locked until the broker has checked its own copy.
+            // A user can restore the editor or change preferences in the meantime.
             using var installer = await release.VerifyInstaller(AppUpdates.Folder, work.Token);
             using var timed = CancellationTokenSource.CreateLinkedTokenSource(work.Token);
             timed.CancelAfter(TimeSpan.FromSeconds(30));
@@ -494,34 +502,28 @@ public partial class Shell
                     RestoreEditor();
                 return InstallOutcome.Deferred;
             }
-            // Setup acquires a compatible read gate and signals before waiting for our
-            // PID. No other editor may start between verification and file replacement.
+            // The helper keeps the gate through the broker restart. It cannot
+            // commit the update until we explicitly approve and finish closing.
             using var accepted = EditorReservation.Acknowledgment(out string ticket);
             using var approval = EditorReservation.Approval(ticket);
-            using var setup = Process.Start(
-                new ProcessStartInfo(installer.Name)
-                {
-                    UseShellExecute = true,
-                    WorkingDirectory = AppUpdates.Folder,
-                    ArgumentList =
-                    {
-                        "/VERYSILENT",
-                        "/NORESTART",
-                        "/SUPPRESSMSGBOXES",
-                        "/SP-",
-                        Ru ? "/LANG=ru" : "/LANG=en",
-                        $"/HAPPYPID={Environment.ProcessId}",
-                        "/HAPPYHANDOFF=" + ticket,
-                        "/HAPPYCONFIRM=1",
-                        "/HAPPYUPDATE=" + after,
-                    },
-                }
-            ) ?? throw new IOException();
             launched = true;
-            if (!await Task.Run(() => accepted.WaitOne(TimeSpan.FromSeconds(20))))
-                throw new IOException();
-            // Setup already holds the approval handle. A later, unrelated exit
-            // cannot approve a handoff cancelled while waiting for elevation.
+            int result = await UpdateHandoff.Start(release, after, ticket, accepted, work.Token);
+            if (result != 0)
+            {
+                UpdateFailed(
+                    result switch
+                    {
+                        5 => UpdateAccessDenied,
+                        13 => UpdateVerificationFailed,
+                        12029 => UpdateCheckFailed,
+                        1618 => "Exit Happy in other Windows sessions before installing.",
+                        _ => UpdateServiceFailed,
+                    }
+                );
+                if (after == "exit")
+                    RestoreEditor();
+                return InstallOutcome.Deferred;
+            }
             if (!EditorReservation.ApproveUpdate(approval, MayClose(), Eligible()))
             {
                 updateError = "Finish the current task before installing.";
@@ -535,11 +537,9 @@ public partial class Shell
         {
             UpdateFailed(limit);
         }
-        catch (System.ComponentModel.Win32Exception ex)
-            when (verified && ex.NativeErrorCode == 1223)
+        catch (UnauthorizedAccessException) when (verified)
         {
-            // A declined elevation prompt must not start another automatic attempt.
-            updateError = "Installation cancelled. Choose Install and restart to try again.";
+            UpdateFailed(UpdateAccessDenied);
         }
         catch (Exception)
         {

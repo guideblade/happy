@@ -128,7 +128,7 @@ func (w *zapretWatch) poll(now time.Time) {
 				w.reportState(now, "stopped")
 				return
 			}
-			child.ports.Activate()
+			child.ports.Activate(child.host)
 			w.started = now
 			w.reportState(now, "running")
 			return
@@ -142,6 +142,7 @@ func (w *zapretWatch) poll(now time.Time) {
 
 type zapretChild struct {
 	ports        *dialer.HappyDirectPorts
+	host         func(string) bool
 	job, process windows.Handle
 }
 
@@ -168,12 +169,17 @@ func startZapret(folder string) (*zapretChild, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd, err := zapretCommand(folder, ports.TCP.First, ports.TCP.Last, ports.UDP.First, ports.UDP.Last)
+	cmd, err := zapretCommand(folder, ports.UDP.First, ports.UDP.Last)
 	if err != nil {
 		ports.Close()
 		return nil, err
 	}
-	child := &zapretChild{ports: ports}
+	host, err := loadZapretHosts(folder)
+	if err != nil {
+		ports.Close()
+		return nil, err
+	}
+	child := &zapretChild{ports: ports, host: host}
 	if err = child.spawn(cmd); err != nil {
 		child.close()
 		return nil, err

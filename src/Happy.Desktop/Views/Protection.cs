@@ -53,7 +53,12 @@ public partial class Shell
         var s = Machine.State();
         if (s is { Mode: "ERROR", State: "7210" })
         {
-            if (ConfirmPowerApproval(Machine.PowerApproval.Recovery))
+            if (
+                Ask(
+                    Tr("Windows will ask for approval to recover an interrupted router update."),
+                    Tr("Recover router")
+                )
+            )
                 await Run("repair");
             return;
         }
@@ -93,42 +98,17 @@ public partial class Shell
 
     async void AccountControls(object sender, RoutedEventArgs e)
     {
-        if (controls)
-        {
-            if (
-                Ask(
-                    Tr(
-                        "Remove account access to the switch? Future actions will require Windows approval."
-                    )
-                )
-            )
-                await Run("revoke");
-        }
-        else if (
-            Ask(
+        if (
+            controls
+            && Ask(
                 Tr(
-                    "Allow this Windows account to connect, disconnect, pause or resume with the approved settings?"
-                )
+                    "Remove routing control for this account? Routing will stay as it is. To restore access, run Happy Setup again."
+                ),
+                Tr("Remove account access"),
+                true
             )
         )
-            await Run("controls");
-    }
-
-    async void RuleControls(object sender, RoutedEventArgs e)
-    {
-        if (Machine.RulesEnabled)
-        {
-            if (Ask(Tr("Require Windows approval for routing changes again?")))
-                await Run("revoke-rules");
-        }
-        else if (
-            Ask(
-                Tr(
-                    "Allow this account to apply app, domain and IP rules and switch the default between approved routes or Block? Other programs running as you could also redirect traffic, including to Direct."
-                )
-            )
-        )
-            await Run("rule-controls");
+            await Run("revoke");
     }
 
     internal enum BannerAction
@@ -330,18 +310,16 @@ public partial class Shell
         ObservePingConnection(s.Mode, s.State, s.Rev);
         ObserveRouteTimeouts(s.Totals?.Timeout);
         TrackConnection(s.Mode, s.State, s.Rev);
-        bool ruleAccess = controls && Machine.RulesEnabled;
         ControlInfo.Text = controls
-            ? ""
-            : Tr(
-                "Approve once to switch on, off, pause and resume across restarts without prompts."
-            );
-        ControlInfo.Visibility = controls ? Visibility.Collapsed : Visibility.Visible;
-        AccountButton.Content = controls ? Tr("Remove account access") : Tr("Approve this account");
-        RuleApproval.Visibility = controls ? Visibility.Visible : Visibility.Collapsed;
-        RuleApproval.Content = ruleAccess ? Tr("Remove rule access") : Tr("Approve rule changes");
-        RuleApproval.IsEnabled = !busy && installed;
-        AccountButton.IsEnabled = !busy && installed;
+            ? Machine.ControllerName
+                + "\n"
+                + Tr(
+                    "Other apps running as you can also redirect traffic or turn off protection for this PC."
+                )
+            : Tr("Routing control is unavailable. Run Happy Setup to restore access.");
+        AccountButton.Content = Tr("Remove account access");
+        AccountButton.Visibility = controls ? Visibility.Visible : Visibility.Collapsed;
+        AccountButton.IsEnabled = !busy;
         Start.Visibility = idle ? Visibility.Visible : Visibility.Collapsed;
         Keep.Visibility = trial ? Visibility.Visible : Visibility.Collapsed;
         Pause.Visibility = bannerMode == "ON" ? Visibility.Visible : Visibility.Collapsed;
@@ -376,39 +354,15 @@ public partial class Shell
         Unlock.IsEnabled = !idle && !busy && File.Exists(Path.Combine(Machine.Root, "Guard.exe"));
     }
 
-    bool ConfirmPowerApproval(Machine.PowerApproval reason) =>
+    bool ConfirmDirect(string button) =>
         Ask(
-            reason switch
-            {
-                Machine.PowerApproval.ChangedSettings => Tr(
-                    "The saved settings differ from those last approved. If you changed VPN servers while Happy was off, Windows needs administrator approval for the new server when you reconnect."
-                ),
-                Machine.PowerApproval.RouterUpdate => Tr(
-                    "Happy needs to update the router on this PC before connecting. Windows will ask for administrator approval."
-                ),
-                Machine.PowerApproval.Recovery => Tr(
-                    "Windows will ask for approval to recover an interrupted router update."
-                ),
-                _ => Tr(
-                    "Windows will ask an administrator to allow Happy to turn on routing for this PC."
-                ),
-            },
-            reason == Machine.PowerApproval.Recovery ? Tr("Recover router") : Tr("Turn on")
+            Tr("Direct is a default route. Traffic without a matching rule can bypass the VPN."),
+            button
         );
 
-    bool ConfirmApplyApproval(bool scopeChanged) =>
+    bool ConfirmApplyApproval() =>
         Ask(
-            policy.HasDirectDefault
-                    ? Tr(
-                        "Using Direct as a default route requires administrator approval. Traffic without a matching rule can bypass the VPN. Connections may briefly drop."
-                    )
-                : scopeChanged
-                    ? Tr(
-                        "These changes exceed the previous approval or the size limit for rule updates. Windows will ask for administrator approval. Connections may briefly drop."
-                    )
-                : Tr(
-                    "Windows will ask for administrator approval to apply the saved routing settings on this PC. Connections may briefly drop."
-                ),
+            Tr("Apply the saved settings for all Windows accounts? Connections may briefly drop."),
             Tr("Apply changes")
         );
 
@@ -430,7 +384,7 @@ public partial class Shell
             var review = ApplyReview.Required(action) ? Machine.Review(policy, id) : null;
             Refresh();
             if (
-                action is "on" or "trial" or "apply" or "dns-update" or "rule-controls"
+                action is "on" or "trial" or "apply" or "dns-update"
                 && PolicyStore.HasChanged(policy)
             )
                 throw new IOException(PolicyStore.ChangedMessage);
@@ -445,17 +399,12 @@ public partial class Shell
                         _ => Tr("Resuming VPNs…"),
                     }
                 );
-                bool Confirm(Machine.PowerApproval reason)
+                if (action == "on" && policy.HasDirectDefault && !ConfirmDirect(Tr("Turn on")))
                 {
-                    if (
-                        (action == "on" || reason == Machine.PowerApproval.Recovery)
-                        && !ConfirmPowerApproval(reason)
-                    )
-                        return false;
-                    Say(Tr("Approve the Windows prompt to continue with the saved settings."));
-                    return true;
+                    Motion.Dismiss(MessageBoxBar);
+                    return;
                 }
-                if (!await Machine.Power(action, id, controls, Confirm))
+                if (!await Machine.Power(action, id, review))
                 {
                     Motion.Dismiss(MessageBoxBar);
                     return;
@@ -472,7 +421,12 @@ public partial class Shell
                 );
                 return;
             }
-            bool scopeChanged = false;
+            if (
+                action is "trial" or "apply"
+                && policy.HasDirectDefault
+                && !ConfirmDirect(Tr("Apply changes"))
+            )
+                return;
             if (action is "apply" or "trial" or "dns-update")
             {
                 if (Engine.OtherTunnelActive())
@@ -501,19 +455,14 @@ public partial class Shell
                         Say(Tr("Rules applied. New connections use the updated routes."));
                         return;
                     }
-                    scopeChanged = true;
                 }
             }
-            if (action == "apply" && !ConfirmApplyApproval(scopeChanged))
+            if (action == "apply" && !policy.HasDirectDefault && !ConfirmApplyApproval())
                 return;
-            string approval = Tr("Waiting for Windows administrator approval…");
-            Say(
-                action == "dns-update"
-                    ? Tr(
-                        "Approve the Windows prompt. Happy will check DNS and VPN access and restore the previous settings if needed."
-                    )
-                    : approval
-            );
+            string approval = action is "rescue" or "repair"
+                ? Tr("Waiting for Windows administrator approval…")
+                : Tr("Applying changes…");
+            Say(approval);
             await Machine.Request(action, review);
             if (action == "router-update")
             {
@@ -527,32 +476,14 @@ public partial class Shell
                     Motion.Dismiss(MessageBoxBar);
                 return;
             }
-            if (action is "rule-controls" or "revoke-rules")
+            if (action == "revoke")
             {
                 controls = Machine.ControlsEnabled();
-                if (!controls || Machine.RulesEnabled != (action == "rule-controls"))
-                    throw new Exception(Tr("Could not verify rule access."));
-                Say(
-                    Machine.RulesEnabled
-                        ? Tr(
-                            "Rule changes approved for this account. Current routing is unchanged."
-                        )
-                        : Tr("Rule access removed. Power switch access is unchanged.")
-                );
-                return;
-            }
-            if (action is "controls" or "revoke")
-            {
-                controls = Machine.ControlsEnabled();
-                if (controls != (action == "controls"))
+                if (controls)
                     throw new Exception(
-                        Tr("Could not verify switch access. Check Windows approval.")
+                        Tr("Could not verify removal. Check Routing control in Settings.")
                     );
-                Say(
-                    controls
-                        ? Tr("Account approved. The power switch is ready.")
-                        : Tr("Account access removed. Routing is unchanged.")
-                );
+                Say(Tr("Account access removed. Routing is unchanged."));
                 return;
             }
             if (action == "dns-update")

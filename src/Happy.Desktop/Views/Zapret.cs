@@ -95,7 +95,7 @@ public partial class Shell
         {
             "enable" => Ask(
                 Tr(
-                    "Happy downloads verified Zapret files from Flowseal and bol-van on GitHub, chooses the settings and manages updates. Windows will ask for administrator approval to use the WinDivert driver.\n\nThis affects Direct connections for all Windows accounts. Sites can still see your public IP address."
+                    "Happy downloads verified Zapret files from Flowseal and bol-van on GitHub and uses the WinDivert driver.\n\nThis affects Direct connections for all Windows accounts. Sites can still see your public IP address."
                 ),
                 "Enable Zapret"
             ),

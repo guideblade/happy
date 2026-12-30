@@ -69,6 +69,33 @@ internal static partial class Tests
                 SharedPolicy.Load(clean).DefaultRoute == "Block",
                 "clean install retains safe default"
             );
+            var imported = Path.Combine(temp.FullName, "controller");
+            PolicyStore.Prepare(imported);
+            File.WriteAllText(Path.Combine(folder, "unrelated.txt"), "never migrate");
+            File.Copy(file, Path.Combine(folder, "policy.1.bin"));
+            SharedPolicy.ImportShared(folder, imported);
+            Expect(
+                SharedPolicy.Load(imported).Serialize().SequenceEqual(seed.Serialize())
+                    && File.Exists(Path.Combine(imported, "policy.1.bin"))
+                    && !File.Exists(Path.Combine(imported, "unrelated.txt"))
+                    && File.ReadAllBytes(Path.Combine(imported, "installation.bin"))
+                        .SequenceEqual(File.ReadAllBytes(Path.Combine(folder, "installation.bin"))),
+                "controller migration preserves policy, recovery and registration only"
+            );
+            Fails<IOException>(
+                () => SharedPolicy.ImportShared(folder, imported),
+                "a second import must not replace controller settings"
+            );
+            var access = new DirectoryInfo(imported).GetAccessControl();
+            Expect(
+                access.AreAccessRulesProtected
+                    && !access
+                        .GetSecurityDescriptorSddlForm(
+                            System.Security.AccessControl.AccessControlSections.Access
+                        )
+                        .Contains(";;;BU)"),
+                "controller directory excludes inherited and local users grants"
+            );
             File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(-1));
             var original = File.ReadAllBytes(file);
             SharedPolicy.Initialize(folder, new Policy());

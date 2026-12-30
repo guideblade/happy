@@ -13,9 +13,14 @@ if ($HostedRunner) {
         throw 'The production install test requires a disposable hosted runner.'
     }
     $app = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Happy'
+    $routing = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Happy Controller Routing'
+    $happyKey = 'HKLM:\Software\Happy'
     $legacy = Join-Path $env:LOCALAPPDATA 'Programs\RouteLock'
     $registration = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Happy.Windows.x64_is1'
-    if ((Test-Path -LiteralPath $legacy) -or (Test-Path -LiteralPath $registration)) {
+    if ((Test-Path -LiteralPath $legacy) -or (Test-Path -LiteralPath $registration) -or
+        (Test-Path -LiteralPath $happyKey) -or (Test-Path -LiteralPath $routing) -or
+        (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Happy Routing')) -or
+        (Get-Service -Name RouteLockBroker, RouteLockSwitch, RouteLockRouter -ErrorAction SilentlyContinue)) {
         throw 'Expected a clean Windows installation.'
     }
     $settings = Join-Path $env:LOCALAPPDATA 'RouteLock'
@@ -32,6 +37,12 @@ if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $menu)) {
 function Invoke-SetupTest([string] $File, [string[]] $Options) {
     $p = Start-Process -FilePath $File -ArgumentList $Options -PassThru -Wait -WindowStyle Hidden
     if ($p.ExitCode) { throw "Setup test failed ($($p.ExitCode))" }
+}
+
+function Assert-SetupRefused([string[]] $Arguments) {
+    $p = Start-Process -FilePath $Setup -ArgumentList $Arguments -PassThru -WindowStyle Hidden
+    if (!$p.WaitForExit(60000)) { throw 'Unexpected prompt or timeout on unattended Setup.' }
+    if (!$p.ExitCode) { throw 'Unattended Setup accepted an unauthorized request.' }
 }
 
 function Test-EditorHandoff([bool] $Confirm) {
@@ -56,9 +67,37 @@ function Test-EditorHandoff([bool] $Confirm) {
 }
 
 $options = '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LANG=en'
+$ticket = [guid]::NewGuid().ToString('N')
+Assert-SetupRefused ($options + @('/HAPPYMACHINE=1', "/HAPPYDISPATCH=$ticket"))
+if (Test-Path -LiteralPath $app) { throw 'An interactive process started a machine-only update.' }
 if ($HostedRunner) {
-    # This disposable runner starts without personal routes or VPN credentials.
-    $options += '/SHAREROUTING=yes'
+    # No production unattended flag may grant control. The runner has no
+    # interactive desktop, so provision the test account directly after this check.
+    Assert-SetupRefused ($options + '/SHAREROUTING=yes')
+    if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $routing) -or
+        ($null -ne (Get-ItemProperty -LiteralPath $happyKey -ErrorAction SilentlyContinue).ControllerSid) -or
+        (Get-Service RouteLockBroker -ErrorAction SilentlyContinue)) {
+        throw 'Unconfirmed installation created a controller or service.'
+    }
+    $controller = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    # Keep the ACL-preserving rename on the Program Files volume. The checkout
+    # and release artifacts usually live on a different drive on hosted runners.
+    $stage = Join-Path (Split-Path $routing -Parent) ('Happy-Setup-Test-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    $helper = Join-Path $stage 'Happy.exe'
+    $files = Get-ChildItem -LiteralPath $Payload -File -Filter 'Happy.*'
+    try {
+        $files | Copy-Item -Destination $stage
+        Invoke-SetupTest $helper @('--prepare-routing', $controller)
+        Invoke-SetupTest $helper @('--import-routing')
+        Move-Item -LiteralPath (Join-Path $stage 'Routing') -Destination $routing
+        Invoke-SetupTest $helper @('--verify-routing', $controller)
+    } finally {
+        foreach ($file in $files) { [IO.File]::Delete((Join-Path $stage $file.Name)) }
+        [IO.Directory]::Delete($stage, $false)
+    }
+    New-Item -Path $happyKey -Force | Out-Null
+    New-ItemProperty -LiteralPath $happyKey -Name ControllerSid -PropertyType String -Value $controller | Out-Null
 }
 $expected = Get-ChildItem -LiteralPath $Payload -File
 foreach ($pass in 'install','repair') {
@@ -82,16 +121,17 @@ foreach ($pass in 'install','repair') {
             New-Item -ItemType Directory -Path $settings | Out-Null
             Set-Content -LiteralPath "$settings\accent.txt" -Value '#25B7F5' -NoNewline
             Set-Content -LiteralPath "$settings\Backups" -Value 'blocked'
-            Set-Content -LiteralPath "$app\Happy.dll" -Value 'previous build' -NoNewline
+            # The broker maps Happy.dll. Use a non-executable payload file as the sentinel.
+            Set-Content -LiteralPath "$app\Guide.md" -Value 'previous build' -NoNewline
             $blocked = Start-Process -FilePath $Setup -ArgumentList $options -Wait -PassThru -WindowStyle Hidden
-            if (!$blocked.ExitCode -or (Get-Content -LiteralPath "$app\Happy.dll" -Raw) -ne 'previous build') {
+            if (!$blocked.ExitCode -or (Get-Content -LiteralPath "$app\Guide.md" -Raw) -ne 'previous build') {
                 throw 'Setup replaced files despite a failed backup'
             }
             Remove-Item -LiteralPath "$settings\Backups"
         }
-        $before = (Get-FileHash -LiteralPath "$app\Happy.dll").Hash
+        $before = (Get-FileHash -LiteralPath "$app\Guide.md").Hash
         Test-EditorHandoff $false
-        if ((Get-FileHash -LiteralPath "$app\Happy.dll").Hash -ne $before) { throw 'Cancelled handoff replaced the editor.' }
+        if ((Get-FileHash -LiteralPath "$app\Guide.md").Hash -ne $before) { throw 'Cancelled handoff replaced the payload.' }
         Test-EditorHandoff $true
         Write-Host 'Verified cancelled and approved editor handoffs.'
         if ($HostedRunner) {
@@ -113,6 +153,13 @@ foreach ($pass in 'install','repair') {
         if ($location.TrimEnd('\') -ne $app -or (Test-Path -LiteralPath $legacy)) {
             throw 'Expected a machine-wide installation only.'
         }
+        $broker = Get-CimInstance Win32_Service -Filter "Name='RouteLockBroker'"
+        if ($broker.State -ne 'Running' -or $broker.StartMode -ne 'Auto' -or
+            $broker.StartName -ne 'LocalSystem' -or $broker.PathName -ne ('"' + $app + '\Happy.exe" --broker-service') -or
+            (Get-ItemPropertyValue -LiteralPath $happyKey -Name ControllerSid) -ne $controller -or
+            (Get-Service RouteLockSwitch -ErrorAction SilentlyContinue)) {
+            throw "The service or controller was not preserved after $pass."
+        }
     }
     foreach ($file in $expected) {
         $copy = Join-Path $app $file.Name
@@ -131,12 +178,23 @@ foreach ($pass in 'install','repair') {
     }
     Write-Host "Verified $pass and both shortcuts."
 }
+if ($HostedRunner) {
+    Set-ItemProperty -LiteralPath $happyKey -Name ControllerSid -Value ''
+    Assert-SetupRefused $options
+    if ((Get-ItemPropertyValue -LiteralPath $happyKey -Name ControllerSid) -ne '') {
+        throw 'An unattended repair restored revoked access.'
+    }
+}
 Invoke-SetupTest (Join-Path $app 'unins000.exe') @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
 if ((Test-Path -LiteralPath (Join-Path $app 'Happy.exe')) -or (Get-ChildItem -LiteralPath $menu -Filter '*.lnk' -ErrorAction SilentlyContinue)) {
     throw 'Uninstall left Happy or its shortcuts behind.'
 }
 if ($HostedRunner) {
     if (Test-Path -LiteralPath $registration) { throw 'Machine uninstall registration remains.' }
+    if ((Get-Service RouteLockBroker, RouteLockSwitch -ErrorAction SilentlyContinue) -or
+        ($null -ne (Get-ItemProperty -LiteralPath $happyKey -ErrorAction SilentlyContinue).ControllerSid)) {
+        throw 'Uninstall left a privileged service or controller grant.'
+    }
     if ((Get-Content -LiteralPath "$settings\accent.txt" -Raw) -ne '#25B7F5') {
         throw 'Uninstall changed user settings.'
     }

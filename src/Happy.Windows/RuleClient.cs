@@ -97,7 +97,7 @@ static class RuleClient
         if (Machine.MissingScopedRouter(saved))
         {
             if (operation == "stage")
-                return false; // Power will provision the router with Windows approval.
+                return false; // The broker provisions a full reviewed plan on cold start.
             throw new Exception(Machine.ScopedUpdateMessage);
         }
         var plan = prepared ?? saved.Compile();
@@ -123,17 +123,17 @@ static class RuleClient
             throw new IOException(PolicyStore.ChangedMessage);
         if (operation == "apply" && state.Rev == plan.Revision)
             return true;
-        var request = Prepare(plan, operation, operation == "stage" ? "" : state.Rev);
-        if (review is { Launch.Length: > 0 } && operation == "apply")
-            request = request with { ExpectedLaunch = review.Launch, ExpectedState = review.State };
-        int result = await Send(request, digest => Machine.RunSwitch("rules", digest));
+        review ??= Machine.Review(saved, plan.Revision);
+        int result = await Machine.SendRequest(new("rules-" + operation, review.Encode()));
         if (result is RuleUpdate.ScopeChanged or FullApprovalRequired)
             return false;
         if (result != 0)
             throw new Exception(
                 result switch
                 {
-                    RuleUpdate.Stale =>
+                    5 => "This account does not have permission to control Happy.",
+                    7210 => "The router update was interrupted. Use Repair before trying again.",
+                    RuleUpdate.Stale or Machine.ReviewChanged =>
                         "The active configuration changed. Review the current settings and try again.",
                     RuleUpdate.Invalid =>
                         "The router rejected these rules. Check the destinations and profiles.",

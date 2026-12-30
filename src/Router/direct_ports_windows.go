@@ -21,8 +21,9 @@ import (
 // Never use a guessed ephemeral range. Windows grants exclusive runtime
 // reservations and releases them when their owning sockets close.
 type HappyDirectPorts struct {
-	TCP, UDP portReservation
-	target   func(string, uint16) bool
+	UDP    portReservation
+	host   func(string) bool
+	target func(string, uint16) bool
 }
 
 var directPorts atomic.Pointer[HappyDirectPorts]
@@ -77,29 +78,25 @@ func availableRange(typ, protocol int32, count uint16) (portReservation, error) 
 }
 
 func ReserveHappyDirect(target func(string, uint16) bool) (*HappyDirectPorts, error) {
-	tcp, err := availableRange(windows.SOCK_STREAM, windows.IPPROTO_TCP, 1024)
-	if err != nil {
-		return nil, err
-	}
 	udp, err := availableRange(windows.SOCK_DGRAM, windows.IPPROTO_UDP, 256)
 	if err != nil {
-		windows.Closesocket(tcp.socket)
 		return nil, err
 	}
-	return &HappyDirectPorts{tcp, udp, target}, nil
+	return &HappyDirectPorts{UDP: udp, target: target}, nil
 }
 
-func (p *HappyDirectPorts) Activate()   { directPorts.Store(p) }
-func (p *HappyDirectPorts) Deactivate() { directPorts.CompareAndSwap(p, nil) }
+func (p *HappyDirectPorts) Activate(host func(string) bool) { p.host = host; directPorts.Store(p) }
+func (p *HappyDirectPorts) Deactivate()                     { directPorts.CompareAndSwap(p, nil) }
 func (p *HappyDirectPorts) Close() {
 	p.Deactivate()
-	windows.Closesocket(p.TCP.socket)
 	windows.Closesocket(p.UDP.socket)
 }
 
 func (p *HappyDirectPorts) accepts(m *adapter.InboundContext) bool {
 	return p != nil && m != nil && m.Inbound == "tun-in" && m.InboundType == C.TypeTun &&
-		m.RouteOutbound == "Direct" && p.target(m.Network, m.Destination.Port)
+		m.RouteOutbound == "Direct" && p.target(m.Network, m.Destination.Port) &&
+		((m.Network == "udp" && (m.Destination.Port != 443 || p.host(m.Destination.Fqdn))) ||
+			(m.Network == "tcp" && (m.Destination.Fqdn == "" || p.supportsTLS(m.Destination.Fqdn, m.Destination.Port))))
 }
 
 // A reserved UDP socket may only send to its single selected remote endpoint.
@@ -125,7 +122,7 @@ func (r portReservation) associate(s windows.Handle) error {
 // decision. The same underlying Direct outbound also supplies internal dials.
 func happyDialer(ctx context.Context, base *net.Dialer, network string, dst M.Socksaddr) *net.Dialer {
 	ports := directPorts.Load()
-	if ports == nil {
+	if ports == nil || network != "udp" {
 		return base
 	}
 	m := adapter.ContextFrom(ctx)
@@ -136,15 +133,10 @@ func happyDialer(ctx context.Context, base *net.Dialer, network string, dst M.So
 	if name, _ := adapter.DNSTransportTagFromContext(ctx); name != "" {
 		return base
 	}
-	r := ports.TCP
-	if network == "udp" {
-		if !m.UDPConnect {
-			return base
-		}
-		r = ports.UDP
-	} else if network != "tcp" {
+	if !m.UDPConnect {
 		return base
 	}
+	r := ports.UDP
 	d := *base
 	d.Control = control.Append(d.Control, func(_, _ string, c syscall.RawConn) error {
 		if directPorts.Load() != ports {
@@ -162,7 +154,7 @@ func happyDialer(ctx context.Context, base *net.Dialer, network string, dst M.So
 
 var errAssociation = errors.New("cannot associate reserved Direct port")
 
-// TIME_WAIT can consume the entire reservation during a burst. Only these
+// UDP bursts can exhaust the reservation. Only these
 // Direct sockets can retry, using a fresh socket and the original controls.
 func happyDialContext(ctx context.Context, base *net.Dialer, network string, dst M.Socksaddr) (net.Conn, error) {
 	d := happyDialer(ctx, base, network, dst)

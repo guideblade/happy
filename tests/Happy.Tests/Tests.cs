@@ -102,6 +102,7 @@ internal static partial class Tests
         RunSuite("Interface motion", TestMotion);
         RunSuite("Embedded view", TestSublevel);
         RunSuite("Protection controls", TestProtection);
+        RunSuite("Controller service", TestBroker);
         RunSuite("Device registration", TestDeviceRegistration);
         RunSuite("Routing and engine configuration", TestRouting);
         subscription.GetAwaiter().GetResult();

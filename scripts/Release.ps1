@@ -44,6 +44,7 @@ if ($editor.VersionInfo.ProductVersion.Split('+')[0] -cne $version) { throw 'Une
 
 function New-HappySetup([string] $Destination, [string] $Fixture) {
     $options = @('/Qp', "/DHappyVersion=$version", "/DPayload=$payload", "/DRuntime=$($tools.Runtime)", "/O$Destination")
+    $options += "/DEnrollment=$work\Enrollment.dll"
     if ($Fixture) { $options += "/DFixtureDir=$Fixture" }
     & $tools.Compiler @options (Join-Path $root 'installer/Happy.iss') | Out-Host
     if ($LASTEXITCODE) { throw 'Inno Setup compilation failed.' }

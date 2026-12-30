@@ -82,7 +82,7 @@ try {
     go test -mod=readonly -trimpath -buildvcs=false -tags $tags -run '^TestHappy' ./route ./common/dialer
     if ($LASTEXITCODE) { throw 'Windows router tests failed.' }
     if ($TestsOnly) { return }
-    go build -mod=readonly -trimpath -buildvcs=false -tags $tags -ldflags '-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=1.14.9-happy.3' -o $out ./cmd/sing-box
+    go build -mod=readonly -trimpath -buildvcs=false -tags $tags -ldflags '-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=1.14.9-happy.4' -o $out ./cmd/sing-box
     if ($LASTEXITCODE) { throw 'Windows router build failed.' }
 } finally {
     Pop-Location

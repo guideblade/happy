@@ -159,6 +159,10 @@ internal static class EditorReservation
                 try
                 {
                     session = process.SessionId;
+                    // The machine broker uses the editor image in Session 0.
+                    // Setup stops it separately after reserving the editor gate.
+                    if (session == 0)
+                        continue;
                     if (
                         process.MainModule?.FileName is { } path
                         && !path.Equals(Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)
@@ -228,24 +232,15 @@ internal static class EditorReservation
     internal static EventWaitHandle Acknowledgment(out string ticket)
     {
         ticket = Guid.NewGuid().ToString("N");
-        return UpdateEvent(ticket, EventResetMode.ManualReset, EventWaitHandleRights.Modify);
+        return UpdateEvent(ticket, EventResetMode.ManualReset);
     }
 
     internal static EventWaitHandle Approval(string ticket) =>
-        UpdateEvent(
-            ticket + ".Approved",
-            EventResetMode.AutoReset,
-            EventWaitHandleRights.Synchronize
-        );
+        UpdateEvent(ticket + ".Approved", EventResetMode.AutoReset);
 
-    static EventWaitHandle UpdateEvent(
-        string suffix,
-        EventResetMode mode,
-        EventWaitHandleRights installerRights
-    )
+    static EventWaitHandle UpdateEvent(string suffix, EventResetMode mode)
     {
-        // A different administrator can signal readiness and wait for approval.
-        // Only the editor's account can grant that approval.
+        // Editor approval never crosses sessions or leaves the controller's account.
         using var account = WindowsIdentity.GetCurrent();
         var security = new EventWaitHandleSecurity();
         security.SetAccessRuleProtection(true, false);
@@ -254,13 +249,6 @@ internal static class EditorReservation
             new EventWaitHandleAccessRule(
                 account.User!,
                 EventWaitHandleRights.FullControl,
-                AccessControlType.Allow
-            )
-        );
-        security.AddAccessRule(
-            new EventWaitHandleAccessRule(
-                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
-                installerRights,
                 AccessControlType.Allow
             )
         );

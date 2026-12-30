@@ -15,7 +15,7 @@ static partial class Machine
     static string Private => Path.Combine(Root, "Private");
     static string Guard => Path.Combine(Root, "Guard.exe");
     static string SwitchPath => Path.Combine(Root, "Switch.exe");
-    const string PowerOnlyHash = "19B41EA10750E57C3A889737C37C125323FB333D1C28869D3347C50BB5D316E1";
+    static string LogOwner => Path.Combine(Private, "logs.sid");
     static string RuleMarker => Path.Combine(Root, "rules.ready");
     static string ReadyFile => Path.Combine(Root, "ready.txt");
     static string ScopeFile => Path.Combine(Private, "rules.scope");
@@ -28,28 +28,38 @@ static partial class Machine
     internal const string ScopedUpdateMessage =
         "Update the router or reconnect Happy before applying app or account rules.";
 
-    // A Guard update can be optional even for a policy with account defaults.
-    // The first SID-aware build used the same engine but predates those defaults.
+    // These engines support scoped edits before an upgrade and after rollback.
+    // Two builds with identical Guard binaries can still have different engines.
+    static readonly string[] PreviousScopedEngines =
+    [
+        RouterVersion.Zapret132,
+        RouterVersion.BeforeZapret,
+    ];
+
     internal static (bool UpdateAvailable, bool ScopedReady) RouterSupport(
         string guard,
-        bool currentEngine,
+        string engine,
         bool userDefaults
     )
     {
-        bool current = guard == Native.Hash;
-        bool observer = current || ObserverHashes.Contains(guard);
+        bool currentGuard = guard == Native.Hash;
+        bool observer = currentGuard || ObserverHashes.Contains(guard);
         bool compatible = observer || guard is PreviousGuard or ReplacementGuard;
+        bool scoped = engine == Engine.Hash || PreviousScopedEngines.Contains(engine);
+        // The first SID-aware Guard predates account defaults.
         bool supportsDefaults =
-            current
+            currentGuard
             || guard
                 is LocalObserver130
                     or LocalObserverLan
                     or LocalObserverDualStack
                     or LocalObserver131
+                    or LocalObserver132
+                    or LocalObserver140
             || PublishedRouters.Any(build => build.Guard == guard && build.AccountDefaults);
         return (
-            compatible && !(currentEngine && current),
-            currentEngine && observer && (!userDefaults || supportsDefaults)
+            compatible && (!currentGuard || engine != Engine.Hash),
+            scoped && observer && (!userDefaults || supportsDefaults)
         );
     }
 
@@ -60,16 +70,10 @@ static partial class Machine
         try
         {
             using var guard = File.OpenRead(Guard);
-            string engine = File.Exists(ReadyFile) ? File.ReadAllText(ReadyFile) : "";
-            var result = RouterSupport(
+            return RouterSupport(
                 Convert.ToHexString(SHA256.HashData(guard)),
-                engine == Engine.Hash || engine == RouterVersion.BeforeZapret,
+                File.Exists(ReadyFile) ? File.ReadAllText(ReadyFile) : "",
                 userDefaults
-            );
-            return (
-                result.UpdateAvailable
-                    || (engine == RouterVersion.BeforeZapret && result.ScopedReady),
-                result.ScopedReady
             );
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -188,6 +192,13 @@ static partial class Machine
     internal static readonly PublishedRouter[] PublishedRouters =
     [
         new(
+            "1.3.2",
+            "5799F8ABCC5CC82E6E5EF3882205B399BFC20D4ABEC90457DFFEACFBE359E49E",
+            "81E53A4DB4621BB18FA171987E0D996BC37BD6C30BF61526905931D7CC918800",
+            "0D3DC4503E37C1F9CE707DCBBAEB98CCDABD4F17C55D4DA1C7BDA62CBF75ED22",
+            AccountDefaults: true
+        ),
+        new(
             "1.3.1",
             "46B4AE6CAB9A112A9183BFBFF00416158BD739722C3EB783C35918814743A3D9",
             "C59C1C7290604DBEFF617221AF3F50533AAAE4F4722B1A7831DF11A5C45D7000",
@@ -209,6 +220,12 @@ static partial class Machine
             AccountDefaults: false
         ),
     ];
+    internal const string LocalObserver140 =
+        "D12B6A6BE8BD07438BE7CCE97843D164ED76794B0FBE09C4FAE927F9F2C349E6";
+    internal const string LocalObserver132 =
+        "804DB156D5E19A007C5F39D51E802B27BCBACEB81F0A996A0045922846FD2BC3";
+    internal const string LocalSwitch132 =
+        "F7C6AFCABBE39116F5A6B2779010EBCA31C82B74E2AD1660856C79F12979AE43";
     internal const string LocalObserver131 =
         "027B8215B908E8019387A6395892C28DB6ED1143686D5B333EB2D1F606F015CD";
     internal const string LocalObserverDualStack =
@@ -232,6 +249,8 @@ static partial class Machine
     static readonly string[] ObserverHashes =
     [
         .. PublishedRouters.Select(build => build.Guard),
+        LocalObserver140,
+        LocalObserver132,
         LocalObserver131,
         LocalObserverDualStack,
         LocalObserverLan,
@@ -298,43 +317,26 @@ static partial class Machine
         return proc.ExitCode;
     }
 
-    internal static int RunSwitch(string verb, string? revision = null)
+    // The broker holds the configuration mutex. No permission to start the
+    // legacy Switch service is needed or granted to an editor.
+    static int StartRouter(string revision)
     {
-        try
-        {
-            Engine.Verify(
-                SwitchPath,
-                Native.SwitchHash,
-                [
-                    .. PublishedRouters.Select(build => build.Switch),
-                    "63A6D2317FFFAFEABBCEE308AA5B0B0490133BAD6A7C3E74E564AC5B3DDCD126",
-                    "650608F7C0FAB61C6E2D8C6700E7F9E6C52F4F7EA4896286AA4902242F6BDF70",
-                    "AB4D2401178AA00106B56072BA206A8A9E1E9FA73603831187E5952B444E753D",
-                    "48CA391D67B42BF6363B0B1C2C629BF3BA7A7465AEBC7AC1650E7D009877B251",
-                    "1E72E25E842321BD6E4BE99D66C73E70BA5F654D0CCAA2EAD691DF6D1E89F87D",
-                    "BDECB14DFEA4C918B02B41D91C606E5691588CF5D585880AD929A2DA3A8C9276",
-                    "63F3D491E934D50D707FA374A2C2BA7808C451E5D8273C49B5D06F8E22A860F0",
-                    "EB707A7E831A7985B6A8EC0698FC16D8A200E1440A6FB24AC41A39CCB4411594",
-                    "77FAEDB2300F3466CD8B008289D9F06AADFDA398607913BC230F05FB5F37A436",
-                ]
+        if (!RuleUpdate.Hex(revision, 16))
+            return 87;
+        Engine.Verify(SwitchPath, Native.SwitchHash);
+        using var proc = Process.Start(
+            new ProcessStartInfo(SwitchPath)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Root,
+                ArgumentList = { "admin-on", revision },
+            }
+        )!;
+        if (!proc.WaitForExit(40000))
+            throw new IOException(
+                "Switch timed out. Check the current status before trying again."
             );
-        }
-        catch when (verb != "rules")
-        {
-            Engine.Verify(SwitchPath, PowerOnlyHash);
-        }
-        var start = new ProcessStartInfo(SwitchPath)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = Root,
-        };
-        start.ArgumentList.Add(verb);
-        if (revision != null)
-            start.ArgumentList.Add(revision);
-        using var proc = Process.Start(start)!;
-        if (!proc.WaitForExit(verb == "rules" ? 85000 : 40000))
-            throw new Exception("Switch timed out. Check the current status before trying again.");
         return proc.ExitCode;
     }
 
@@ -342,7 +344,9 @@ static partial class Machine
     {
         try
         {
-            return File.Exists(SwitchPath) && RunSwitch("check") == 0;
+            using var account = WindowsIdentity.GetCurrent();
+            return BrokerServer.Authorized(account, BrokerServer.ControllerSid())
+                && Broker.SendAsync(new("check")).GetAwaiter().GetResult() == 0;
         }
         catch
         {
@@ -350,11 +354,8 @@ static partial class Machine
         }
     }
 
-    internal static int VerifyControls()
-    {
-        var s = State();
-        return ControlsEnabled() && s.Rev.Length == 16 ? RunSwitch("verify", s.Rev) : 5;
-    }
+    internal static int VerifyControls() =>
+        Broker.SendAsync(new("verify")).GetAwaiter().GetResult();
 
     internal static bool Routine(string action) => action is "on" or "off" or "pause" or "resume";
 
@@ -386,74 +387,18 @@ static partial class Machine
     internal static bool CanReuseRouter((bool UpdateAvailable, bool ScopedReady) status) =>
         status.ScopedReady && !status.UpdateAvailable;
 
-    internal enum PowerApproval
-    {
-        Access,
-        RouterUpdate,
-        Recovery,
-        ChangedSettings,
-    }
-
-    internal static async Task<bool> Power(
-        string action,
-        string revision,
-        bool enabled,
-        Func<PowerApproval, bool> confirmAdmin
-    )
+    internal static async Task<bool> Power(string action, string revision, ApplyReview? review)
     {
         if (!Routine(action))
             throw new ArgumentException("Unknown switch action.");
         if (action is "on" or "resume" && Engine.OtherTunnelActive())
             throw new Exception("Disconnect the other VPN before connecting with Happy.");
-        var policy = action == "off" ? null : PolicyStore.Load();
-        if (policy != null && Engine.Revision(policy) != revision)
-            throw new Exception("Saved settings changed in another window. Reopen Happy first.");
-        if (action == "resume" && MissingScopedRouter(policy!))
-            throw new Exception(ScopedUpdateMessage);
-        // Existing sessions keep running. On the next connection provision the
-        // new observer and its account ACL together, even with switch access.
-        PowerApproval? approval = PowerApproval.Access;
-        if (enabled)
-            approval = await Task.Run<PowerApproval?>(() =>
-            {
-                if (!ControlsEnabled())
-                    return PowerApproval.Access;
-                if (action == "on" && !CanReuseRouter(RouterStatus(userDefaults: true)))
-                    return PowerApproval.RouterUpdate;
-                return null;
-            });
-        // Only a previously approved revision may be started without elevation.
-        if (approval == null)
-        {
-            int result = await Task.Run(() => RunSwitch(action, action == "off" ? "-" : revision));
-            if (result == 1306 && action == "on" && RulesEnabled)
-            {
-                var saved = PolicyStore.Load();
-                if (Engine.Revision(saved) != revision)
-                    throw new Exception("Reopen Happy to load the latest settings.");
-                if (await RuleClient.TryUpdate(saved, "stage"))
-                    result = await Task.Run(() => RunSwitch("on", revision));
-            }
-            if (result == 7210)
-            {
-                if (confirmAdmin(PowerApproval.Recovery))
-                    await Request("repair");
-                return false;
-            }
-            if (result == 1306 && action == "on")
-                approval = PowerApproval.ChangedSettings;
-            else if (result != 0)
-                throw new Exception(
-                    $"Switch returned Windows error {result}. Check the status above. Emergency unlock remains available."
-                );
-        }
-        if (approval is { } reason)
-        {
-            var review = ApplyReview.Required(action) ? Review(policy!, revision) : null;
-            if (!confirmAdmin(reason))
-                return false;
-            await Request(action == "off" ? "rescue" : action, review);
-        }
+        if (action == "on" && review?.Target != revision)
+            throw new IOException(PolicyStore.ChangedMessage);
+        var request = Command(action, review);
+        if (request.Expected is { } active)
+            revision = active.Revision;
+        await Request(request);
         for (int i = 0; i < 60; i++)
         {
             var s = State();
@@ -531,7 +476,7 @@ static partial class Machine
         }
     }
 
-    static void SavePingGateway(PingGateway? gateway)
+    static void SavePingGateway(PingGateway? gateway, WindowsIdentity caller)
     {
         if (gateway == null)
         {
@@ -545,7 +490,9 @@ static partial class Machine
             string tmp = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".tmp");
             File.WriteAllBytes(
                 tmp,
-                ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser)
+                WindowsIdentity.RunImpersonated(caller.AccessToken, () =>
+                    ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser)
+                )
             );
             File.Move(tmp, PingFile, true);
         }
@@ -577,7 +524,7 @@ static partial class Machine
         Engine.Check(direct);
         scope = plan.Scope;
         // Provisioning installs the new worker. An older live worker still needs a bare digest.
-        if (RulesEnabled && (provisioning || CurrentRuleWorker()))
+        if (provisioning || RulesEnabled && CurrentRuleWorker())
             scope = new RuleUpdate.Boundary(active.EditableStart, direct.EditableStart).Stamp(
                 scope
             );
@@ -686,7 +633,7 @@ static partial class Machine
             );
     }
 
-    static bool ReloadAndVerify(string revision, bool updated)
+    static bool ReloadAndVerify(string revision, bool updated, WindowsIdentity caller)
     {
         if (RunGuard("apply") != 0)
             return false;
@@ -694,7 +641,11 @@ static partial class Machine
         while (timer.Elapsed < TimeSpan.FromSeconds(25))
         {
             Thread.Sleep(600);
-            if (Healthy(revision, updated))
+            if (
+                WindowsIdentity.RunImpersonated(caller.AccessToken, () =>
+                    Healthy(revision, updated)
+                )
+            )
                 return true;
         }
         return false;
@@ -705,7 +656,7 @@ static partial class Machine
         RecoveryUnverified = 7103,
         RestoreFailed = 7104;
 
-    // The local elevated process stays alive across tunnel restarts, independent of the UI.
+    // The service stays alive across tunnel restarts, independent of the UI.
     internal static int SwapAndVerify(
         string path,
         byte[] encrypted,
@@ -773,16 +724,13 @@ static partial class Machine
     static void VerifyRouter(bool scoped)
     {
         var path = Path.Combine(Private, Engine.CoreName);
-        if (scoped)
-            Engine.Verify(path, Engine.Hash, RouterVersion.BeforeZapret);
-        else
-            Engine.Verify(
-                path,
-                Engine.Hash,
-                RouterVersion.BeforeZapret,
-                RouterVersion.PreviousHash,
-                Engine.LegacyHash
-            );
+        Engine.Verify(
+            path,
+            Engine.Hash,
+            scoped
+                ? PreviousScopedEngines
+                : [.. PreviousScopedEngines, RouterVersion.PreviousHash, Engine.LegacyHash]
+        );
     }
 
     static bool StoredRevisionMatches(string previous, bool scoped = false)
@@ -865,7 +813,12 @@ static partial class Machine
         return result;
     }
 
-    static int ApplyRoutes(Policy p, CompiledPolicy plan, ApplyReview review)
+    static int ApplyRoutes(
+        Policy p,
+        CompiledPolicy plan,
+        ApplyReview review,
+        WindowsIdentity caller
+    )
     {
         var before = State();
         if (
@@ -892,12 +845,12 @@ static partial class Machine
             RulesEnabled ? ScopeFile : null,
             scope,
             updated => ReloadRoutes(before.Mode, before.State, updated ? target : before.Rev),
-            () => SavePingGateway(gateway),
-            () => PolicyStore.LockReviewed(review.Token)
+            () => SavePingGateway(gateway, caller),
+            () => LockReviewed(caller, review)
         );
     }
 
-    static int UpdateDns(Policy p, CompiledPolicy plan, ApplyReview review)
+    static int UpdateDns(Policy p, CompiledPolicy plan, ApplyReview review, WindowsIdentity caller)
     {
         try
         {
@@ -910,16 +863,20 @@ static partial class Machine
             if (!StoredRevisionMatches(previous, plan.RequiresCurrentRouter))
                 return Unchanged;
             var encrypted = CompileConfig(plan, out var gateway, out var scope);
-            if (!CanUpdate(p) || Review(p, current) != review || !Ready(previous))
+            if (
+                !WindowsIdentity.RunImpersonated(caller.AccessToken, () => CanUpdate(p))
+                || Review(p, current) != review
+                || !Ready(previous)
+            )
                 return Unchanged;
             return SwapRoutes(
                 Config,
                 encrypted,
                 RulesEnabled ? ScopeFile : null,
                 scope,
-                updated => ReloadAndVerify(updated ? current : previous, updated),
-                () => SavePingGateway(gateway),
-                () => PolicyStore.LockReviewed(review.Token)
+                updated => ReloadAndVerify(updated ? current : previous, updated, caller),
+                () => SavePingGateway(gateway, caller),
+                () => LockReviewed(caller, review)
             );
         }
         catch
@@ -973,48 +930,31 @@ static partial class Machine
         settings.SetValue(EarlyUpdatesValue, enabled ? 1 : 0, RegistryValueKind.DWord);
     }
 
-    const int ReviewChanged = 7105;
+    internal const int ReviewChanged = 7105;
 
+    // The editor may explicitly elevate these recovery operations. Routine
+    // actions cannot be retried via an administrator account or a stale CLI.
     public static int Admin(string action, string? requester = null, string? reviewed = null)
     {
-        if (
-            !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(
-                WindowsBuiltInRole.Administrator
-            )
-        )
-            return 5;
-        // This approval is independent of the router and its configuration lock.
-        if (action is EarlyUpdatesOn or EarlyUpdatesOff)
-        {
-            using var machine = OpenMachineKey();
-            SetEarlyUpdates(machine, action == EarlyUpdatesOn);
-            return 0;
-        }
-        if (
-            !ZapretAction(action)
-            && action
-                is not (
-                    "install"
-                    or "repair"
-                    or "trial"
-                    or "keep"
-                    or "apply"
-                    or "rescue"
-                    or "pause"
-                    or "resume"
-                    or "clear-cache"
-                    or "dns-update"
-                    or "router-update"
-                    or "controls"
-                    or "revoke"
-                    or "on"
-                    or "rule-controls"
-                    or "revoke-rules"
-                )
-        )
+        if (requester != null || reviewed != null || action is not ("rescue" or "repair"))
             return 87;
+        using var account = WindowsIdentity.GetCurrent();
+        if (!new WindowsPrincipal(account).IsInRole(WindowsBuiltInRole.Administrator))
+            return 5;
         if (action == "rescue")
             return RunGuard(action);
+        return WithConfigurationLock(() =>
+            RecoverRouterUpgrade() switch
+            {
+                0 => Unchanged,
+                Restored => 7211,
+                var result => result,
+            }
+        );
+    }
+
+    internal static int WithConfigurationLock(Func<int> command)
+    {
         using var exclusive = new Mutex(false, @"Global\RouteLock.Configuration");
         try
         {
@@ -1024,33 +964,7 @@ static partial class Machine
         catch (AbandonedMutexException) { }
         try
         {
-            if (ZapretAction(action))
-                return ChangeZapret(action);
-            int recovery = RecoverRouterUpgrade();
-            if (recovery != 0)
-                return recovery == Restored ? 7211 : recovery;
-            if (action == "repair")
-                return Unchanged;
-            if (action == "router-update")
-            {
-                using var account = WindowsIdentity.GetCurrent();
-                if (account.User == null || account.User.Value != requester)
-                    return 5;
-                var result = UpgradeRouter(requester);
-                if (result == 0)
-                    RefreshZapretPackage();
-                return result;
-            }
-            if (!ApplyReview.Required(action))
-                return Change(action);
-            var review = ApplyReview.Decode(reviewed);
-            if (review == null)
-                return ReviewChanged;
-            var snapshot = PolicyStore.Load();
-            var plan = snapshot.Compile();
-            if (Review(snapshot, plan.Revision) != review)
-                return ReviewChanged;
-            return Change(action, snapshot, review, plan);
+            return command();
         }
         finally
         {
@@ -1103,170 +1017,44 @@ static partial class Machine
         int result = RunGuard("install");
         if (result == 0)
             RefreshZapretPackage();
-        if (result == 0 && RulesEnabled)
+        if (result == 0)
             foreach (var pair in RuleHashes.Files)
                 Copy(pair.Key, Private, pair.Value);
         return result;
     }
 
-    static int Change(
-        string action,
-        Policy? reviewed = null,
-        ApplyReview? review = null,
-        CompiledPolicy? prepared = null
-    )
+    static BrokerRequest Command(string action, ApplyReview? review) =>
+        BrokerRequest.NeedsTarget(action)
+            ? new(action, Expected: BrokerTarget.Capture(Heartbeat()))
+            : new(action, review?.Encode());
+
+    public static Task Request(string action, ApplyReview? review = null) =>
+        Request(Command(action, review));
+
+    internal static async Task<int> SendRequest(BrokerRequest request)
     {
-        if (action is "revoke" or "revoke-rules" or "controls")
+        try
         {
-            File.Delete(RuleMarker);
-            File.Delete(ScopeFile);
-            if (action == "revoke")
-                return RunSwitch("revoke");
-            if (action == "revoke-rules")
-                return 0;
+            return await Broker.SendAsync(request);
         }
-        if (action is "controls" or "rule-controls")
+        catch (UnauthorizedAccessException)
         {
-            if (!Installed || File.GetAttributes(Root).HasFlag(FileAttributes.ReparsePoint))
-                return 87;
-            if (File.GetAttributes(Private).HasFlag(FileAttributes.ReparsePoint))
-                return 87;
-            VerifyInstalledGuard();
-            VerifyRouter(false);
-            Engine.Verify(Path.Combine(Private, Xray.FileName), Xray.Hash);
-            if (action == "rule-controls")
-            {
-                var saved = prepared!;
-                if (saved.RequiresCurrentRouter)
-                    VerifyRouter(true);
-                var old = ProtectedData.Unprotect(
-                    File.ReadAllBytes(Config),
-                    null,
-                    DataProtectionScope.LocalMachine
-                );
-                string scope;
-                try
-                {
-                    if (!old.AsSpan().StartsWith(Encoding.ASCII.GetBytes(saved.Revision + "\n")))
-                        return RuleUpdate.Stale;
-                    scope = RuleUpdate
-                        .Boundary.Inspect(Encoding.UTF8.GetString(old))
-                        .Stamp(saved.Scope);
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(old);
-                }
-                foreach (var pair in RuleHashes.Files)
-                    Copy(pair.Key, Private, pair.Value);
-                Copy("Switch.exe", Root, Native.SwitchHash);
-                int result = RunSwitch("setup");
-                if (result != 0)
-                    return result;
-                using var commit = PolicyStore.LockReviewed(review!.Token);
-                File.WriteAllText(ScopeFile, scope);
-                File.WriteAllText(RuleMarker, "RouteLock rule access v1");
-                return 0;
-            }
-            Copy("Switch.exe", Root, Native.SwitchHash);
-            return RunSwitch("setup");
+            return 5;
         }
-        if (action == "dns-update")
-            return UpdateDns(reviewed!, prepared!, review!);
-        if (action == "clear-cache")
+        catch (Exception e)
+            when (e is IOException or TimeoutException or OperationCanceledException)
         {
-            if (State().Mode is not ("IDLE" or "OFF"))
-                return 170;
-            foreach (var db in new[] { Engine.MapPath, Engine.OldMapPath })
-            {
-                if (!File.Exists(db))
-                    continue;
-                foreach (string path in new[] { Root, Private, db })
-                    if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
-                        return 87;
-                File.Delete(db);
-                if (File.Exists(db))
-                    return 5;
-            }
-            return 0;
+            throw new IOException(
+                "The Happy control service is unavailable. Run Happy Setup to repair it.",
+                e
+            );
         }
-        if (action is "install" or "trial" or "on")
-        {
-            if (ToggleAction(State().Mode) != "on")
-                return 170;
-            Secure();
-            if (action == "install")
-                return ProvisionCold(ReadyFile, InstallCold, null);
-        }
-        if (action == "keep")
-            return RunGuard(action);
-        if (action is "trial" or "apply" or "resume" or "on")
-        {
-            if (Engine.OtherTunnelActive())
-                return 170;
-            var p = reviewed!;
-            var plan = prepared!;
-            if (action is "trial" or "on" && !p.CanStartRouting)
-                return 87;
-            if (action == "apply")
-                return Ready(plan.Id) && plan.Profiles.ContainsKey(plan.DefaultRoute)
-                    ? UpdateDns(p, plan, review!)
-                    : ApplyRoutes(p, plan, review!);
-            if (action == "resume")
-                VerifyRouter(plan.RequiresCurrentRouter);
-            // Validate the new plans, including any local listeners, before
-            // invalidating the previous installation or changing its files.
-            bool cold = action is "trial" or "on";
-            var enc = CompileConfig(plan, out var gateway, out var scope, cold);
-            void Commit()
-            {
-                using var locked = PolicyStore.LockReviewed(review!.Token);
-                var tmp = Path.Combine(Private, Guid.NewGuid().ToString("N") + ".tmp");
-                File.WriteAllBytes(tmp, enc);
-                if (cold)
-                {
-                    using var account = WindowsIdentity.GetCurrent();
-                    File.WriteAllText(
-                        Path.Combine(Private, "logs.sid"),
-                        account.User!.Value,
-                        Encoding.ASCII
-                    );
-                }
-                if (RulesEnabled)
-                    File.WriteAllText(ScopeFile, "");
-                File.Move(tmp, Config, true);
-                SavePingGateway(gateway);
-                if (RulesEnabled)
-                    File.WriteAllText(ScopeFile, scope);
-            }
-            if (cold)
-            {
-                if (ToggleAction(State().Mode) != "on" || Engine.OtherTunnelActive())
-                    return 170;
-                int result = ProvisionCold(ReadyFile, InstallCold, Commit);
-                if (result != 0)
-                    return result;
-                if (action == "on")
-                    return RunSwitch("admin-on", plan.Revision);
-            }
-            else
-                Commit();
-        }
-        var pause = Path.Combine(Private, "pause");
-        if (action == "pause")
-            File.WriteAllText(pause, "pause");
-        else if (File.Exists(pause))
-            File.Delete(pause);
-        return RunGuard(action == "trial" ? "trial" : "apply");
     }
 
-    public static async Task Request(string action, ApplyReview? review = null)
+    static async Task<int> Recover(string action)
     {
-        if (
-            action is "apply" or "resume" or "dns-update" or "rule-controls"
-            && await Task.Run(() => MissingScopedRouter(PolicyStore.Load()))
-        )
-            throw new Exception(ScopedUpdateMessage);
+        if (action is not ("repair" or "rescue"))
+            throw new ArgumentException(nameof(action));
         try
         {
             var start = new ProcessStartInfo(Environment.ProcessPath!)
@@ -1276,77 +1064,96 @@ static partial class Machine
                 Verb = "runas",
                 ArgumentList = { "--admin", action },
             };
-            if (ApplyReview.Required(action))
-            {
-                if (review == null)
-                    throw new IOException(PolicyStore.ChangedMessage);
-                start.ArgumentList.Add("--review");
-                start.ArgumentList.Add(review.Encode());
-            }
-            if (action == "router-update")
-            {
-                using var account = WindowsIdentity.GetCurrent();
-                start.ArgumentList.Add(account.User!.Value);
-            }
             using var proc = Process.Start(start)!;
             await proc.WaitForExitAsync();
-            if (ZapretAction(action) && proc.ExitCode != 0)
-                throw new IOException($"Zapret setup failed (0x{proc.ExitCode:X8}).");
-            if (action is EarlyUpdatesOn or EarlyUpdatesOff && proc.ExitCode != 0)
-                throw new IOException($"Could not save update settings (0x{proc.ExitCode:X8}).");
-            if (proc.ExitCode == 7211)
-                throw new IOException(
-                    "Happy restored the previous router files. Review Connection before trying again."
-                );
-            if (action == "repair" && proc.ExitCode == Unchanged)
-                throw new IOException("There is no pending router recovery.");
-            if (action == "router-update" && proc.ExitCode != 0)
-                throw new Exception(
-                    proc.ExitCode switch
-                    {
-                        Restored =>
-                            "The router update failed. The previous router is running again.",
-                        RecoveryUnverified or RestoreFailed =>
-                            "Could not verify router recovery. Check Connection before continuing.",
-                        _ => "Could not start the router update. Check Connection and try again.",
-                    }
-                );
-            if (proc.ExitCode == ReviewChanged)
-                throw new IOException(PolicyStore.ChangedMessage);
-            if (proc.ExitCode == RuleUpdate.Stale)
-                throw new Exception("Apply your pending settings first, then approve rule access.");
-            if (action == "apply" && proc.ExitCode is Unchanged or Restored)
-                throw new Exception(
-                    proc.ExitCode == Restored
-                        ? "Could not apply changes. Previous settings restored."
-                        : "Could not apply changes. Check the connection and try again."
-                );
-            if (proc.ExitCode == Unchanged)
-                throw new Exception(
-                    "DNS update skipped. Check that the saved default VPN is active and the Google connectivity check is reachable. No changes were applied."
-                );
-            if (proc.ExitCode == Restored)
-                throw new Exception(
-                    "The DNS update failed its checks. The previous configuration is back online."
-                );
-            if (proc.ExitCode == RecoveryUnverified)
-                throw new Exception(
-                    "Previous settings restored, but the VPN connection could not be verified. Check Connection."
-                );
-            if (proc.ExitCode == RestoreFailed)
-                throw new Exception(
-                    "Configuration recovery failed. Check Connection before continuing. The previous settings were kept in the service folder."
-                );
-            if (proc.ExitCode != 0)
-                throw new Exception(
-                    $"Windows returned 0x{proc.ExitCode:X8}. Check the connection status. If internet is blocked, use Emergency unlock."
-                );
+            return proc.ExitCode;
         }
         catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
         {
-            if (action is EarlyUpdatesOn or EarlyUpdatesOff || ZapretAction(action))
-                throw new OperationCanceledException("Administrator prompt cancelled.", e);
-            throw new Exception("Administrator prompt cancelled.");
+            throw new OperationCanceledException("Administrator prompt cancelled.", e);
         }
+    }
+
+    static async Task Request(BrokerRequest request)
+    {
+        var action = request.Action;
+        int code;
+        if (action is "rescue" or "repair")
+            code = await Recover(action);
+        else
+        {
+            if (!request.Valid())
+                throw new IOException(PolicyStore.ChangedMessage);
+            if (
+                action is "apply" or "dns-update"
+                && await Task.Run(() => MissingScopedRouter(PolicyStore.Load()))
+            )
+                throw new Exception(ScopedUpdateMessage);
+            code = await SendRequest(request);
+        }
+        if (code == ReviewChanged || code == RuleUpdate.Stale)
+            throw new IOException(PolicyStore.ChangedMessage);
+        if (code == 5)
+            throw new UnauthorizedAccessException(
+                "This account does not have permission to control Happy."
+            );
+        if (code == 170)
+            throw new IOException(
+                "The router is busy or its state changed. Check Connection and try again."
+            );
+        if (ZapretAction(action) && code != 0)
+            throw new IOException($"Zapret setup failed (0x{code:X8}).");
+        if (action is EarlyUpdatesOn or EarlyUpdatesOff && code != 0)
+            throw new IOException($"Could not save update settings (0x{code:X8}).");
+        if (code == 7210)
+            throw new IOException(
+                "The router update was interrupted. Use Repair before trying again."
+            );
+        if (code == 7211)
+            throw new IOException(
+                "Happy restored the previous router files. Review Connection before trying again."
+            );
+        if (code == 7212)
+            throw new IOException(
+                "Account access was removed. Run Happy Setup to remove the old switch service."
+            );
+        if (action == "repair" && code == Unchanged)
+            throw new IOException("There is no pending router recovery.");
+        if (action == "router-update" && code != 0)
+            throw new Exception(
+                code switch
+                {
+                    Restored => "The router update failed. The previous router is running again.",
+                    RecoveryUnverified or RestoreFailed =>
+                        "Could not verify router recovery. Check Connection before continuing.",
+                    _ => "Could not start the router update. Check Connection and try again.",
+                }
+            );
+        if (action is "apply" or "pause" or "resume" && code is Unchanged or Restored)
+            throw new Exception(
+                code == Restored
+                    ? "Could not apply changes. Previous settings restored."
+                    : "Could not apply changes. Check the connection and try again."
+            );
+        if (code == Unchanged)
+            throw new Exception(
+                "DNS update skipped. Check that the saved default VPN is active and the Google connectivity check is reachable. No changes were applied."
+            );
+        if (code == Restored)
+            throw new Exception(
+                "The DNS update failed its checks. The previous configuration is back online."
+            );
+        if (code == RecoveryUnverified)
+            throw new Exception(
+                "Previous settings restored, but the VPN connection could not be verified. Check Connection."
+            );
+        if (code == RestoreFailed)
+            throw new Exception(
+                "Configuration recovery failed. Check Connection before continuing. The previous settings were kept in the service folder."
+            );
+        if (code != 0)
+            throw new Exception(
+                $"Windows returned 0x{code:X8}. Check the connection status. If internet is blocked, use Emergency unlock."
+            );
     }
 }

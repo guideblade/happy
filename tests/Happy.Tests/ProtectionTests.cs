@@ -29,32 +29,45 @@ internal static partial class Tests
         );
         var published130 = builds.Single(b => b.Version == "1.3.0");
         var published131 = builds.Single(b => b.Version == "1.3.1");
+        var published132 = builds.Single(b => b.Version == "1.3.2");
         foreach (
             var guard in new[]
             {
+                Native.Hash,
+                Machine.LocalObserver140,
+                Machine.LocalObserver132,
                 Machine.LocalObserver131,
                 Machine.LocalObserverDualStack,
                 Machine.LocalObserverLan,
                 Machine.LocalObserver130,
                 published130.Guard,
                 published131.Guard,
+                published132.Guard,
             }
         )
         {
             // An editor-only release can reproduce a previous Guard byte for byte.
             bool updateAvailable = guard != Native.Hash;
             Expect(
-                Machine.RouterSupport(guard, true, true) == (updateAvailable, true)
-                    && Machine.RouterSupport(guard, true, false) == (updateAvailable, true)
-                    && Machine.RouterSupport(guard, false, true) == (true, false),
+                Machine.RouterSupport(guard, Engine.Hash, true) == (updateAvailable, true)
+                    && Machine.RouterSupport(guard, Engine.Hash, false) == (updateAvailable, true)
+                    && Machine.RouterSupport(guard, RouterVersion.PreviousHash, true)
+                        == (true, false),
                 "compatible Guards retain account defaults and only differing binaries need an update"
             );
+            foreach (var engine in new[] { RouterVersion.Zapret132, RouterVersion.BeforeZapret })
+                Expect(
+                    Machine.RouterSupport(guard, engine, true) == (true, true)
+                        && Machine.RouterSupport(guard, engine, false) == (true, true),
+                    "older scoped engines need an update even when Guard is unchanged"
+                );
         }
         Expect(
-            Machine.RouterSupport(Native.Hash, true, true) == (false, true)
-                && Machine.RouterSupport(Native.Hash, false, false) == (true, false)
-                && Machine.RouterSupport(new string('0', 64), true, true) == (false, false)
-                && builds.All(b => Machine.RouterSupport(b.Guard, false, false) == (true, false)),
+            Machine.RouterSupport(Native.Hash, "", false) == (true, false)
+                && Machine.RouterSupport(new string('0', 64), Engine.Hash, true) == (false, false)
+                && builds.All(b =>
+                    Machine.RouterSupport(b.Guard, Engine.LegacyHash, false) == (true, false)
+                ),
             "only recognized builds can upgrade and both Guard and the engine must be current"
         );
         foreach (var state in new[] { "READY", "DIRECT" })

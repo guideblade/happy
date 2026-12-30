@@ -6,10 +6,10 @@ Include the Happy build from **Settings → Copy version**, Windows version, con
 
 Happy changes machine-wide networking. Test routing failures and recovery on an isolated Windows computer or VM with local administrator access. Keep **Happy Emergency Unlock** available. See the [recovery instructions](docs/Guide.md#recover-normal-internet-access).
 
-### Shared routing settings
+### Routing control
 
-Use Happy only where you trust all local users and the programs they run. Every Windows account can read and change the saved routing configuration, including VPN keys, provider links, the device seed and policy backups. Machine-scoped Windows DPAPI does not isolate these secrets between accounts. Account-specific rules determine which connections a rule affects. They do not restrict access to the editor or saved credentials.
+Setup assigns control to one local interactive Windows account. Software running as that user can change routing for everyone, disable lockdown and request installation of a verified update. Treat that account and its applications as trusted for these operations. Happy’s confirmations help avoid mistakes. They do not authenticate a particular application.
 
-Windows approval for the running router is separate. Review the shared settings before applying changes or turning protection on, since another account may have edited them. [Migration and recovery](docs/Guide.md#local-data-and-recovery)
+Directory permissions restrict the new policy, credentials and backups to the controller, administrators and SYSTEM. Windows machine DPAPI alone cannot isolate these files between accounts. Previous shared copies in Happy Routing may still be accessible to other users. Review imported settings, including subscription sources, and rotate exposed credentials if necessary. [Migration and recovery](docs/Guide.md#local-data-and-recovery)
 
 Release installers are unsigned. Check the SHA-256 of your download against the release notes before running it. Report an unexpected mismatch privately.

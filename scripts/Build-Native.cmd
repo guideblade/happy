@@ -13,6 +13,8 @@ for %%i in (Guard Switch) do (
     cl.exe /nologo /std:c++20 /O2 /MT /W4 /EHsc /utf-8 /DUNICODE /D_UNICODE /guard:cf /Fo"%OUT%\%%i.obj" /Fe"%OUT%\%%i.exe" %%i.cpp /link /Brepro /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT /CETCOMPAT
     if errorlevel 1 exit /b 1
 )
+cl.exe /nologo /std:c++20 /O2 /MT /W4 /EHsc /utf-8 /DUNICODE /D_UNICODE /guard:cf /LD /Fo"%OUT%\Enrollment.obj" /Fe"%OUT%\Enrollment.dll" ..\..\installer\Enrollment.cpp /link /Brepro /DYNAMICBASE /NXCOMPAT /CETCOMPAT /IMPLIB:"%OUT%\Enrollment.lib"
+if errorlevel 1 exit /b 1
 popd
 exit /b 0
 

@@ -5,7 +5,11 @@ namespace Happy.Tests;
 
 internal static partial class Tests
 {
-    static void TestUpdateManifest(Version current, Func<string, JsonObject> metadata)
+    static void TestUpdateManifest(
+        Version current,
+        Func<string, JsonObject> metadata,
+        byte[] installer
+    )
     {
         const string web = "https://github.com/guideblade/happy/releases/";
         const string installed = web + "tag/v1.2.3";
@@ -20,14 +24,14 @@ internal static partial class Tests
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
         static string Packet(string text) => (text.Length + 5).ToString("x4") + text + "\n";
-        byte[] Advertisement(bool annotated) =>
+        byte[] Advertisement(bool annotated, string candidate) =>
             Encoding.ASCII.GetBytes(
                 Packet("# service=git-upload-pack")
                     + "0000"
                     + Packet(commit + " HEAD\0symref=HEAD:refs/heads/main")
                     + Packet(commit + " refs/heads/main")
-                    + Packet((annotated ? other : commit) + " refs/tags/v1.3.3")
-                    + (annotated ? Packet(commit + " refs/tags/v1.3.3^{}") : "")
+                    + Packet((annotated ? other : commit) + " refs/tags/v" + candidate)
+                    + (annotated ? Packet(commit + " refs/tags/v" + candidate + "^{}") : "")
                     + "0000"
             );
         var published = metadata("1.3.3");
@@ -69,7 +73,9 @@ internal static partial class Tests
             bool annotated = false,
             bool missing = false,
             DateTimeOffset? now = null,
-            string? signer = null
+            string? signer = null,
+            string candidate = "1.3.3",
+            Version? from = null
         )
         {
             calls.Clear();
@@ -99,8 +105,9 @@ internal static partial class Tests
                             null,
                             HttpStatusCode.NotFound
                         ),
-                        manifest => file ?? Signed(),
-                        refs => changed ? [] : Advertisement(annotated),
+                        var url when url == web + "download/v" + candidate + "/Happy-update.json" =>
+                            file ?? Signed(),
+                        refs => changed ? [] : Advertisement(annotated, candidate),
                         _ => throw new NotSupportedException(),
                     }
                 );
@@ -136,7 +143,7 @@ internal static partial class Tests
             }
             return AppUpdates
                 .Discover(
-                    current,
+                    from ?? current,
                     Redirect,
                     Download,
                     Api,
@@ -260,5 +267,17 @@ internal static partial class Tests
             );
             Expect(calls.SequenceEqual(["redirect", manifest]), "no unsigned downgrade");
         }
+        TestMachineUpdate(
+            current,
+            installer,
+            () => Check().Release!,
+            () =>
+                Check(
+                    web + "tag/v1.3.4",
+                    file: Signed(j => j["release"] = metadata("1.3.4")),
+                    candidate: "1.3.4",
+                    from: offer.Version
+                ).Release!
+        );
     }
 }

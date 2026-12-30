@@ -12,6 +12,11 @@ internal static class ReleaseNotes
     internal static readonly ReleaseNote[] History =
     [
         new(
+            new Version(1, 4, 0),
+            "Approve one Windows account during setup to manage routing, servers, Zapret and verified updates without repeated administrator prompts.",
+            "Fixed Direct connections timing out with Zapret on. Use Update router in Logs to apply the fix."
+        ),
+        new(
             new Version(1, 3, 2),
             "Happy can now download and manage Zapret for Direct connections. Turn it on in Connection.",
             "Happy checks for updates without using GitHub’s API in most cases. If a check fails, you can open the official download page from Settings."

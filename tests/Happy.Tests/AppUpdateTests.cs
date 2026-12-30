@@ -351,7 +351,7 @@ internal static partial class Tests
                 "install requires separate opt-in"
             );
         }
-        TestUpdateManifest(current, Metadata);
+        TestUpdateManifest(current, Metadata, content);
         var verified = TestUpdateEligibility(current, Metadata);
 
         var folder = Directory.CreateTempSubdirectory("Happy-updates-");

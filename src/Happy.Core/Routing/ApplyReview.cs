@@ -1,6 +1,6 @@
 namespace Happy.Core;
 
-// Only non-secret identities cross the elevation prompt. A new edit must never
+// Only non-secret identities cross the broker pipe. A new edit must never
 // replace the policy that prompted the user, even if both plans route identically.
 internal sealed record ApplyReview(
     string Token,
@@ -12,7 +12,7 @@ internal sealed record ApplyReview(
 )
 {
     internal static bool Required(string action) =>
-        action is "apply" or "dns-update" or "rule-controls" or "trial" or "on" or "resume";
+        action is "apply" or "dns-update" or "trial" or "on";
 
     internal static ApplyReview Capture(string token, string target, RouterHeartbeat status) =>
         new(token, target, status.Revision, status.Launch, status.Mode, status.State);

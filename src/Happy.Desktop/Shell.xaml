@@ -225,7 +225,7 @@
                 <Button x:Name="LogUpdateRouter" DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="UpdateRouter" VerticalAlignment="Center" Margin="16,0,0,0" Content="{local:Ui 'Update router'}" />
                 <StackPanel>
                   <TextBlock x:Name="LogUpgradeTitle" Style="{StaticResource Title}" Text="{local:Ui 'Update the router to view logs'}" />
-                  <TextBlock Style="{StaticResource Fine}" Margin="0,5,0,0" Text="{local:Ui 'Windows will ask for permission. Internet access may pause briefly. Lockdown stays on.'}" />
+                  <TextBlock Style="{StaticResource Fine}" Margin="0,5,0,0" Text="{local:Ui 'Internet access may pause briefly. Lockdown stays on.'}" />
                 </StackPanel>
               </DockPanel>
             </local:SmoothBorder>
@@ -379,12 +379,11 @@
                       </Grid.ColumnDefinitions>
                       <StackPanel Style="{StaticResource SettingsHeading}">
                         <Path Data="M3 22V20Q3 15 10 15Q14 15 15 16M5 7 A5 5 0 1 0 15 7 A5 5 0 1 0 5 7M16 19L18 21L23 15" Stroke="{StaticResource AccentIcon}" Style="{StaticResource Glyph}" Width="16" Height="16" Margin="0,0,9,0" />
-                        <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Windows approval'}" />
+                        <TextBlock Style="{StaticResource Title}" Text="{local:Ui 'Routing control'}" />
                       </StackPanel>
                       <StackPanel Grid.Column="1">
                         <TextBlock x:Name="ControlInfo" Style="{StaticResource Fine}" Margin="0,0,0,10" />
                         <WrapPanel>
-                          <Button x:Name="RuleApproval" Click="RuleControls" Margin="0,0,8,4" />
                           <Button x:Name="AccountButton" Click="AccountControls" Margin="0,0,0,4" />
                         </WrapPanel>
                       </StackPanel>

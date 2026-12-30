@@ -15,7 +15,7 @@ func zapretPort(network string, port uint16) bool {
 	switch network {
 	case "tcp":
 		switch port {
-		case 80, 443, 2053, 2083, 2087, 2096, 8443:
+		case 443, 2053, 2083, 2087, 2096, 8443:
 			return true
 		}
 	case "udp":
@@ -59,19 +59,16 @@ func verifyZapret(folder string, pins map[string]string) error {
 	return nil
 }
 
-// The port constructor restricts the remote endpoints. The additional AND
-// condition requires the local end to be in the router's exclusive reservation.
-// A raw part (OR) would include unrelated applications on this PC.
-func zapretArgs(tf, tl, uf, ul uint16) ([]string, error) {
-	if tf < 1024 || uf < 1024 || tl < tf || ul < uf || tl-tf >= 1024 || ul-uf >= 256 {
+// Reinjecting an outbound TCP packet through WinDivert loses the original
+// socket's interface selection on a TUN default route. Only the helper's
+// reserved UDP sockets may enter this filter, even during router restarts.
+func zapretArgs(uf, ul uint16) ([]string, error) {
+	if uf < 1024 || ul < uf || ul-uf >= 256 {
 		return nil, errors.New("invalid Direct port reservation")
 	}
-	local := func(proto string, start, end uint16) string {
-		return fmt.Sprintf("(%[1]s and ((outbound and %[1]s.SrcPort >= %[2]d and %[1]s.SrcPort <= %[3]d) or (inbound and %[1]s.DstPort >= %[2]d and %[1]s.DstPort <= %[3]d)))", proto, start, end)
-	}
-	filter := "!loopback and !impostor and (" + local("tcp", tf, tl) + " or " + local("udp", uf, ul) + ")"
+	filter := fmt.Sprintf("!loopback and !impostor and udp and ((outbound and udp.SrcPort >= %[1]d and udp.SrcPort <= %[2]d) or (inbound and udp.DstPort >= %[1]d and udp.DstPort <= %[2]d))", uf, ul)
 	args := []string{
-		"--wf-tcp-out=80,443,2053,2083,2087,2096,8443",
+
 		"--wf-udp-out=443,19294-19344,50000-50100",
 		"--wf-raw-filter=" + filter,
 		"--lua-init=@blobs.lua", "--lua-init=@zapret-lib.lua",
@@ -81,7 +78,7 @@ func zapretArgs(tf, tl, uf, ul uint16) ([]string, error) {
 	// Zapret's own per-host failure detector advances the strategy using
 	// real traffic. No background website probes or downloaded batch commands.
 	profile := func(ports, targets, payload string, choices ...string) {
-		if len(args) > 7 {
+		if len(args) > 6 {
 			args = append(args, "--new")
 		}
 		args = append(args, ports, "--ipset-exclude=ipset-exclude.txt", "--hostlist-exclude=list-exclude.txt")
@@ -95,23 +92,17 @@ func zapretArgs(tf, tl, uf, ul uint16) ([]string, error) {
 		"fake:blob=quic_google:repeats=6", "fake:blob=quic_google2:repeats=4")
 	profile("--filter-udp=19294-19344,50000-50100", "--filter-l7=discord,stun", "discord_ip_discovery,stun",
 		"fake:blob=ACTIVE_DISCORD:repeats=6", "fake:blob=quic_google2:repeats=3")
-	profile("--filter-tcp=2053,2083,2087,2096,8443", "--hostlist-domains=discord.media", "tls_client_hello",
-		"multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google", "multisplit:pos=2:seqovl=652:seqovl_pattern=tls_google")
-	profile("--filter-tcp=443", "--hostlist=list-google.txt", "tls_client_hello",
-		"multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google:ip_id=zero", "multisplit:pos=2:seqovl=652:seqovl_pattern=tls_google:ip_id=zero")
-	profile("--filter-tcp=80,443", "--hostlist=list-general.txt", "tls_client_hello,http_req",
-		"multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda", "multisplit:pos=2:seqovl=652:seqovl_pattern=tls_google")
 	return args, nil
 }
 
-func zapretCommand(folder string, tf, tl, uf, ul uint16) (*exec.Cmd, error) {
+func zapretCommand(folder string, uf, ul uint16) (*exec.Cmd, error) {
 	if !filepath.IsAbs(folder) || filepath.Base(folder) != zapretVersion {
 		return nil, errors.New("unrecognized package")
 	}
 	if err := verifyZapret(folder, zapretFiles); err != nil {
 		return nil, err
 	}
-	args, err := zapretArgs(tf, tl, uf, ul)
+	args, err := zapretArgs(uf, ul)
 	if err != nil {
 		return nil, err
 	}

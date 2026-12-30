@@ -424,7 +424,7 @@ internal sealed record AppRelease(Version Version, long Size, string Hash)
         return OpenVerified(Cached(folder), token);
     }
 
-    async Task<FileStream> OpenVerified(string path, CancellationToken token)
+    internal async Task<FileStream> OpenVerified(string path, CancellationToken token)
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException();

@@ -106,9 +106,9 @@ static partial class Machine
             );
     }
 
-    // Runs only from the elevated editor under the existing configuration mutex.
+    // Runs only from the broker under the existing configuration mutex.
     // The staged helper handles SCM while neither installed image can be relied on.
-    static int UpgradeRouter(string requester)
+    static int UpgradeRouter(string requester, BrokerTarget expected)
     {
         string helper = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".exe");
         string pause = Path.Combine(Private, "pause");
@@ -118,7 +118,8 @@ static partial class Machine
         bool Stable()
         {
             var now = State();
-            return now.Rev == before.Rev
+            return expected == BrokerTarget.Capture(Heartbeat())
+                && now.Rev == before.Rev
                 && CanUpgradeRouter(now.Mode, now.State, now.Rev, File.Exists(pause))
                 && now.State == before.State;
         }
@@ -149,6 +150,11 @@ static partial class Machine
             if (hasWorker)
                 foreach (var pair in RuleHashes.Files.OrderBy(p => p.Key, StringComparer.Ordinal))
                     StageComponent(pair.Key, pair.Value);
+            // A 1.3.2 router may still name the administrator who elevated on
+            // the controller's behalf. Both sides of the journal must restore
+            // the confirmed controller, including after an interrupted swap.
+            if (ReadMarker(sid) != requester)
+                File.WriteAllText(sid, requester, Encoding.ASCII);
             files.Stage(sid, Encoding.ASCII.GetBytes(requester));
             files.Stage(Config, config);
             files.Stage(ReadyFile, Encoding.ASCII.GetBytes(Engine.Hash));

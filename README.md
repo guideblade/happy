@@ -10,7 +10,7 @@ A Windows desktop app for routing different apps, domains and IP ranges through 
 
 ## Get started
 
-**Use Happy on a PC where you trust every Windows user.** All accounts can read VPN credentials and edit the same routes and rules. When upgrading from separate account settings, run Setup from the account that owns the active configuration. [Sharing and recovery](docs/Guide.md#local-data-and-recovery)
+**Choose a trusted Windows account during setup.** Programs running as that account can redirect traffic or disable protection for everyone on this PC. Review saved routes and subscriptions when upgrading from a shared installation. [Access and recovery](docs/Guide.md#routing-control)
 
 1. Download [Happy Setup for Windows x64](https://github.com/guideblade/happy/releases/latest) and run `Happy-Setup-1.3.2-x64.exe`.
 2. Start Happy. On **Home**, choose **Add route** for a VPN. To use rules without a VPN, choose **Routing rules → Global → Default → Direct**. Direct uses your regular internet connection and exposes your public IP address.

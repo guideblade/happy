@@ -130,6 +130,27 @@ internal static partial class Tests
                 "preserve every routing, gateway and DNS setting"
             );
         }
+        var approval = RuleUpdate.Boundary.Inspect(previous).Stamp(policy.Scope);
+        policy.Rules.Add(scoped);
+        var edit = RuleClient.Prepare(policy, "apply", rev);
+        Expect(
+            RuleUpdate.Boundary.TryRead(approval, edit.Scope, out var boundary) && boundary != null,
+            "an account edit after upgrade stays within the previously approved profile scope"
+        );
+        var edited = edit.Rewrite(updated, boundary).Split('\n', 4);
+        Expect(
+            edited[0] == edit.Revision
+                && JsonNode.DeepEquals(
+                    JsonNode.Parse(edited[1]),
+                    JsonNode.Parse(Engine.Plan(policy, ping: gateway).Router)
+                )
+                && JsonNode.DeepEquals(
+                    JsonNode.Parse(edited[2]),
+                    JsonNode.Parse(Engine.Build(policy, true))
+                )
+                && edited[3] == compat,
+            "the upgraded worker can apply account rules to both plans with the original approval"
+        );
         Fails<InvalidDataException>(
             () => Machine.EnableObservation(previous, "ABCDEF1234567890"),
             "refuse changed revision"
@@ -182,7 +203,7 @@ internal static partial class Tests
                 File.WriteAllText(guard, "old");
                 File.WriteAllText(engine, "old-engine");
                 File.WriteAllText(worker, "old-worker");
-                File.WriteAllText(ready, "RouteLock 0.1");
+                File.WriteAllText(ready, RouterVersion.Zapret132);
                 File.WriteAllText(source, "new-engine");
                 using (var rejected = new Machine.RouterFiles())
                     Fails(
@@ -196,7 +217,7 @@ internal static partial class Tests
                     File.ReadAllText(guard) == (next ? "new" : "old")
                     && File.ReadAllText(engine) == (next ? "new-engine" : "old-engine")
                     && File.ReadAllText(worker) == (next ? "new-worker" : "old-worker")
-                    && File.ReadAllText(ready) == (next ? Engine.Hash : "RouteLock 0.1")
+                    && File.ReadAllText(ready) == (next ? Engine.Hash : RouterVersion.Zapret132)
                     && File.ReadAllText(config) == (next ? "new-config" : "old-config")
                     && (
                         next ? File.ReadAllText(sid) == "current account"

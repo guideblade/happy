@@ -228,6 +228,48 @@ internal static partial class SharedPolicy
     }
 
     // Readers can finish reading their original snapshot during an atomic rename.
+    // Run only as the interactive controller. Copy ordinary files into a new
+    // directory so no old ACL, link or open writer follows the imported data.
+    internal static void ImportShared(string source, string destination)
+    {
+        Check(File.GetAttributes(source), directory: true);
+        using var writer = Lock(source);
+        void Copy(string name, bool optional = false)
+        {
+            string path = Path.Combine(source, name);
+            if (optional && !Exists(path))
+                return;
+            using var input = Open(path);
+            var bytes = Read(input);
+            if (name == "installation.bin")
+            {
+                var key = ProtectedData.Unprotect(bytes, null, DataProtectionScope.LocalMachine);
+                try
+                {
+                    if (key.Length != 32)
+                        throw new InvalidDataException();
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(key);
+                }
+            }
+            using var output = File.Open(
+                Path.Combine(destination, name),
+                FileMode.CreateNew,
+                FileAccess.Write
+            );
+            output.Write(bytes);
+            output.Flush(true);
+        }
+        Copy("installation.bin");
+        Copy("policy.bin");
+        Copy("catalogs.bin", true);
+        for (int i = 1; i <= Keep; i++)
+            Copy($"policy.{i}.bin", true);
+        _ = Load(destination);
+    }
+
     static FileStream Open(string path)
     {
         Check(File.GetAttributes(path), directory: false);
@@ -236,7 +278,10 @@ internal static partial class SharedPolicy
 
     static byte[] Read(FileStream input)
     {
-        byte[] data = new byte[checked((int)input.Length)];
+        long length = input.Length;
+        if (length > 64 * 1024 * 1024)
+            throw new InvalidDataException("Routing file is too large.");
+        byte[] data = new byte[checked((int)length)];
         input.ReadExactly(data);
         return data;
     }

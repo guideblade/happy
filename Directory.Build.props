@@ -4,7 +4,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.3.2</Version>
+    <Version>1.4.0</Version>
     <Product>Happy</Product>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <ArtifactsRoot>$(MSBuildThisFileDirectory)artifacts/</ArtifactsRoot>

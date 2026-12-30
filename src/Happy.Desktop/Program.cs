@@ -1,3 +1,4 @@
+using System.Security.Principal;
 using System.Windows;
 
 namespace Happy.Desktop;
@@ -7,15 +8,45 @@ static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--broker-service"])
+            return Broker.Dispatch(token => BrokerServer.RunAsync(token, MachineUpdate.Install));
+        if (args is ["--handoff-update", ..])
+            return UpdateHandoff.Run(args);
         if (args is ["--migrate-install"])
             return LegacyInstall.Migrate() ? 0 : 1;
-        if (args is ["--prepare-routing"] or ["--import-routing"])
+        if (
+            args
+            is ["--prepare-routing" or "--verify-routing" or "--verify-user", _]
+                or ["--import-routing"]
+        )
         {
             try
             {
                 var folder = Path.Combine(AppContext.BaseDirectory, "Routing");
+                if (args[0] == "--verify-user")
+                {
+                    using var user = WindowsIdentity.GetCurrent();
+                    return
+                        user.User?.Value == args[1]
+                        && !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator)
+                        ? 0
+                        : 1;
+                }
+                if (args[0] == "--verify-routing")
+                    return PolicyStore.VerifyRouting(
+                        PolicyStore.SharedHome,
+                        new SecurityIdentifier(args[1])
+                    )
+                        ? 0
+                        : 1;
+                string legacy = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    "Happy Routing"
+                );
                 if (args[0] == "--prepare-routing")
-                    PolicyStore.Prepare(folder);
+                    PolicyStore.Prepare(folder, new SecurityIdentifier(args[1]));
+                else if (Directory.Exists(legacy))
+                    SharedPolicy.ImportShared(legacy, folder);
                 else
                 {
                     var status = Machine.State();
@@ -84,14 +115,9 @@ static class Program
             try
             {
                 var saved = PolicyStore.Load();
-                string destination = Guid.NewGuid().ToString("N") + ".invalid";
-                var request = RuleClient.Prepare(saved, "dry", Machine.State().Rev);
-                request = request with
-                {
-                    Rules = [.. request.Rules, new Rule("Exact host", destination, "Block")],
-                };
-                var result = RuleClient
-                    .Send(request, digest => Machine.RunSwitch("rules", digest))
+                var review = Machine.Review(saved, Engine.Revision(saved));
+                var result = Broker
+                    .SendAsync(new BrokerRequest("rules-dry", review.Encode()))
                     .GetAwaiter()
                     .GetResult();
                 Console.WriteLine("Read-only rule validation returned " + result + ".");
@@ -239,6 +265,20 @@ static class Program
         try
         {
             UiLanguage.Current.Load();
+            if (
+                BrokerServer.ControllerSid() is { Length: > 0 } controller
+                && WindowsIdentity.GetCurrent().User?.Value != controller
+            )
+            {
+                if (!startHidden)
+                    MessageBox.Show(
+                        Tr(
+                            "Only the Windows account selected during setup can open these routing settings."
+                        ),
+                        "Happy"
+                    );
+                return 1;
+            }
             using var editor = EditorReservation.Enter(PolicyStore.SharedHome);
             if (editor == null)
             {
