@@ -100,38 +100,69 @@ function StopBroker: Boolean;
 var
   Manager, Service, Process: THandle;
   Status: TServiceState;
-  Needed: Cardinal;
+  Needed, Code, Pid: Cardinal;
 begin
   Result := False;
   Manager := OpenManager(0, 0, 1);
   if Manager = 0 then
+  begin
+    Log(Format('Happy: cannot open SCM (%d)', [DLLGetLastError]));
     Exit;
+  end;
   try
     Service := OpenService(Manager, BrokerName, ServiceStop or ServiceQuery);
     if Service = 0 then
     begin
-      Result := (DLLGetLastError = MissingService) and not MachineUpdate;
+      Code := DLLGetLastError;
+      Result := (Code = MissingService) and not MachineUpdate;
+      if not Result then
+        Log(Format('Happy: cannot open broker (%d)', [Code]));
       Exit;
     end;
     Process := 0;
     try
-      if not KnownService(BrokerName) or not ServiceStatus(Service, 0, Status, 36, Needed) then
+      if not KnownService(BrokerName) then
+      begin
+        Log('Happy: unexpected broker configuration');
         Exit;
+      end;
+      if not ServiceStatus(Service, 0, Status, 36, Needed) then
+      begin
+        Log(Format('Happy: cannot query broker (%d)', [DLLGetLastError]));
+        Exit;
+      end;
       if Status.State = ServiceStopped then
       begin
         Result := True;
         Exit;
       end;
       if Status.State <> ServiceRunning then
+      begin
+        Log(Format('Happy: unexpected broker state %d', [Status.State]));
         Exit;
-      { SCM can report STOPPED while the CLR still maps the old Happy.exe. }
-      Process := OpenProcess($100000, False, Status.Pid);
-      if (Process = 0) or not ControlService(Service, 1, Status) then
+      end;
+      Pid := Status.Pid;
+      Process := OpenProcess($100000, False, Pid);
+      if Process = 0 then
+      begin
+        Log(Format('Happy: cannot open broker process (%d)', [DLLGetLastError]));
         Exit;
+      end;
+      if not ControlService(Service, 1, Status) then
+      begin
+        { A fast shutdown can close the control channel before the reply.
+          Only accept a stop independently confirmed by the service manager. }
+        Code := DLLGetLastError;
+        Log(Format('Happy: stop request returned %d', [Code]));
+        if not ServiceStatus(Service, 0, Status, 36, Needed) then
+          Exit;
+        Log(Format('Happy: broker state after stop request %d', [Status.State]));
+        if (Status.State <> ServiceStopped) and
+           ((Status.State <> ServiceStopping) or ((Status.Pid <> 0) and (Status.Pid <> Pid))) then
+          Exit;
+      end;
       RestoreBroker := True;
-      { ControlService may return before the service reports STOP_PENDING.
-        Wait for the exact process we opened, then verify SCM also stopped it.
-        The broker owns its process. Never terminate it or replace a live image. }
+      { The broker owns its process. Never replace a live image. }
       if WaitForSingleObject(Process, 90000) <> 0 then
       begin
         Log('Happy: timed out waiting for broker exit');

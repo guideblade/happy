@@ -630,8 +630,16 @@ begin
   if Result = '' then
     Result := BackupSettings;
 #ifndef FixtureDir
-  if (Result = '') and (not StopBroker or not SameController) then
-    Result := CustomMessage('BrokerFailed');
+  if Result = '' then
+  begin
+    if not StopBroker then
+      Result := CustomMessage('BrokerFailed')
+    else if not SameController then
+    begin
+      Log('Happy: controller changed during setup');
+      Result := CustomMessage('BrokerFailed');
+    end;
+  end;
 #endif
   if (Result = '') and EditorOpen then
     Result := CustomMessage('ExitEditor');
