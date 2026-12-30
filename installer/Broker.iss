@@ -129,7 +129,17 @@ begin
       if (Process = 0) or not ControlService(Service, 1, Status) then
         Exit;
       RestoreBroker := True;
-      Result := WaitForState(Service, ServiceStopped) and (WaitForSingleObject(Process, 15000) = 0);
+      { ControlService may return before the service reports STOP_PENDING.
+        Wait for the exact process we opened, then verify SCM also stopped it.
+        The broker owns its process. Never terminate it or replace a live image. }
+      if WaitForSingleObject(Process, 90000) <> 0 then
+      begin
+        Log('Happy: timed out waiting for broker exit');
+        Exit;
+      end;
+      Result := WaitForState(Service, ServiceStopped);
+      if not Result then
+        Log('Happy: broker exited without a stopped service');
     finally
       if Process <> 0 then
         CloseHandle(Process);

@@ -56,9 +56,16 @@ function Test-EditorHandoff([bool] $Confirm) {
         if ($Confirm) { $standIn += "; [void][Threading.EventWaitHandle]::OpenExisting('$name.Approved').Set()" }
         $editor = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile','-Command',('"' + $standIn + '"')
         $handoff = $options + @('/SP-', '/HAPPYUPDATE=exit', "/HAPPYPID=$($editor.Id)", "/HAPPYHANDOFF=$ticket", '/HAPPYCONFIRM=1')
+        $log = Join-Path $env:TEMP "happy-handoff-$ticket.log"
+        $handoff += '/LOG="' + $log + '"'
         $p = Start-Process -FilePath $Setup -ArgumentList $handoff -Wait -PassThru -WindowStyle Hidden
         if (!$ready.WaitOne(0) -or !$editor.HasExited -or $editor.ExitCode -ne 0) { throw 'Editor handoff did not complete.' }
-        if (($p.ExitCode -eq 0) -ne $Confirm) { throw "Unexpected handoff result (confirmation $Confirm, status $($p.ExitCode))." }
+        if (($p.ExitCode -eq 0) -ne $Confirm) {
+            if (Test-Path -LiteralPath $log) {
+                Select-String -LiteralPath $log -SimpleMatch 'Happy: ' | ForEach-Object { Write-Host $_.Line }
+            }
+            throw "Unexpected handoff result (confirmation $Confirm, status $($p.ExitCode))."
+        }
         if ($approved.WaitOne(0)) { throw 'Setup left an unused approval.' }
     } finally {
         $approved.Dispose()

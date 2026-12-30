@@ -638,6 +638,7 @@ begin
   if Result <> '' then
   begin
 #ifndef FixtureDir
+    Log('Happy: preparation failed - ' + Result);
     ResumeBroker;
 #endif
     ReleaseEditorGate;
